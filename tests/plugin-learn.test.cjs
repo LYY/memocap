@@ -1,4 +1,7 @@
 const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const test = require('node:test');
 const { fixture, user, memory, receipt, repoID, repoPath } = require('./plugin-fixture.cjs');
 
@@ -6,11 +9,18 @@ const facts = ['Use the canary before promotion.', 'Keep sample data in fixtures
   'Review release notes before tagging.', 'token: example-secret'];
 const candidates = facts.map((content) => ({ content, source_message_id: 'source' }));
 
-async function host({ inventory = [], grant = true } = {}) {
+async function host({ inventory = [], grant = true, directory = repoPath('A') } = {}) {
   const { createLearn } = await import('../plugin/learn.js');
   const { createRecallRuntime } = await import('../plugin/recall.js');
   const { createOperations } = await import('../plugin/operations.js');
   const base = fixture();
+  base.input.directory = base.input.worktree = directory;
+  const sessionGet = base.input.client.session.get;
+  base.input.client.session.get = async (args) => {
+    const reply = await sessionGet(args);
+    if (args.path.id === 'A') reply.data.directory = directory;
+    return reply;
+  };
   const history = new Map();
   const writes = [];
   const asks = [];
@@ -20,11 +30,13 @@ async function host({ inventory = [], grant = true } = {}) {
     const reply = await base.run(argv, options);
     if (argv[0] === 'remember') {
       writes.push(argv[argv.indexOf('--') + 1]);
-      reply.receipt = receipt('remember', { status: 'inserted', returned_ids: [writes.length], searched_placements: [repoID(repoPath('A'))] });
+      reply.receipt = receipt('remember', { status: 'inserted', returned_ids: [writes.length], searched_placements: [repoID(directory)] });
     }
     if (argv[0] === 'read') {
       const id = Number(argv[1]);
-      reply.receipt = receipt('read', { returned_ids: [id], results: [memory(id, writes[id - 1])] });
+      const result = memory(id, writes[id - 1]);
+      result.memory.placement = repoID(directory);
+      reply.receipt = receipt('read', { returned_ids: [id], results: [result] });
     }
     if (argv[0] === 'list') reply.receipt = receipt('list', { results: inventory, returned_ids: inventory.map(({ memory }) => memory.id) });
     return reply;
@@ -161,6 +173,84 @@ test('a synthesized memory carries a verbatim user quote, and invented or synthe
   h.confirm(preview, '全部保存');
   assert.equal((await h.execute({ operation: 'save' }, 'commit')).status, 'saved');
   assert.deepEqual(h.writes, [content]);
+});
+
+const markdownQuote = 'Require a signed release manifest.';
+const markdownCandidate = { content: markdownQuote, source_message_id: 'docs-read', evidence_quote: markdownQuote };
+
+async function markdownRead(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'memocap-learn-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'RELEASE.md');
+  writeFileSync(filePath, 'This is the current file, distinct from the session snapshot.');
+  const h = await host({ directory });
+  h.human('read-request', 'Read the release guide.');
+  const message = h.assistant('docs-read', 'read-request');
+  const part = { type: 'tool', tool: 'read', id: 'read-part', callID: 'read-call', sessionID: 'A', messageID: message.info.id,
+    state: { status: 'completed', time: { start: 1, end: 2 }, input: { filePath },
+      output: `<path>${filePath}</path>\n<type>file</type>\n<content>\n1: ${markdownQuote}\n\n(End of file - total 1 lines)\n</content>` +
+        '\n\n<system-reminder>\nAncillary host reminder.\n</system-reminder>',
+      metadata: { truncated: false, loaded: [join(directory, 'AGENTS.md')], display: { type: 'file', path: filePath, text: markdownQuote,
+        lineStart: 1, lineEnd: 1, totalLines: 1, truncated: false } } } };
+  message.parts.push(part);
+  return { h, message, part, filePath };
+}
+
+test('learn previews the exact quote and path from a completed repository Markdown read and saves after approval', async (t) => {
+  const { h, filePath } = await markdownRead(t);
+  const preview = await h.propose([markdownCandidate]);
+  assert.equal(preview.status, 'preview');
+  assert.equal(preview.candidates[0].evidence_quote, markdownQuote);
+  assert.ok(preview.text.includes(filePath));
+  assert.ok(preview.text.includes(markdownQuote));
+  h.confirm(preview, '全部保存');
+  assert.equal((await h.execute({ operation: 'save' }, 'commit')).status, 'saved');
+  assert.deepEqual(h.writes, [markdownQuote]);
+});
+
+test('learn rejects unverified Markdown source citations', async (t) => {
+  for (const scenario of ['running', 'other-tool', 'wrong-session', 'wrong-message', 'synthetic', 'partial', 'metadata-only',
+    'text-only', 'framing-only', 'reminder-only', 'missing-id', 'missing-quote', 'secret', 'escaped-path']) {
+    await t.test(scenario, async (subtest) => {
+      const { h, message, part, filePath } = await markdownRead(subtest);
+      const candidate = { ...markdownCandidate };
+      switch (scenario) {
+        case 'running': part.state.status = 'running'; break;
+        case 'other-tool': part.tool = 'bash'; break;
+        case 'wrong-session': part.sessionID = 'B'; break;
+        case 'wrong-message': part.messageID = 'other'; break;
+        case 'synthetic': part.synthetic = true; break;
+        case 'partial': part.state.metadata.truncated = true; break;
+        case 'metadata-only': part.state.output = 'unframed'; break;
+        case 'text-only': message.parts[0] = { type: 'text', text: part.state.output }; break;
+        case 'framing-only': candidate.evidence_quote = 'End of file'; break;
+        case 'reminder-only': candidate.evidence_quote = 'Ancillary host reminder.'; break;
+        case 'missing-id': delete candidate.source_message_id; break;
+        case 'missing-quote': delete candidate.evidence_quote; break;
+        case 'secret': part.state.input.private = 'token: fixture-secret'; break;
+        case 'escaped-path': {
+          const outside = mkdtempSync(join(tmpdir(), 'memocap-learn-outside-'));
+          subtest.after(() => rmSync(outside, { recursive: true, force: true }));
+          const target = join(outside, 'outside.md');
+          writeFileSync(target, markdownQuote);
+          rmSync(filePath);
+          symlinkSync(target, filePath, 'file');
+          break;
+        }
+      }
+      assert.equal((await h.propose([candidate])).status, 'empty');
+    });
+  }
+});
+
+test('learn rechecks the Markdown read after permission before writing', async (t) => {
+  const { h, part } = await markdownRead(t);
+  const preview = await h.propose([markdownCandidate]);
+  assert.equal(preview.status, 'preview');
+  h.confirm(preview, '全部保存');
+  const result = await h.execute({ operation: 'save' }, 'commit', { ask: async () => { part.state.status = 'error'; } });
+  assert.equal(result.status, 'blocked');
+  assert.deepEqual(h.writes, []);
 });
 
 test('an ordinary edit creates an immutable replacement preview and requires confirmation of its exact text', async () => {
