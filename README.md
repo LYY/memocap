@@ -15,10 +15,10 @@ remote operation are documented in [DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Install
 
-Install the v0.7.1 CLI, OpenCode plugin, and runtime skill for your user:
+Install the v0.8.0 CLI, OpenCode plugin, and runtime skill for your user:
 
 ```sh
-npx --yes --package @lyy-gh/memocap@0.7.1 memocap-setup install --global --yes --json
+npx --yes --package @lyy-gh/memocap@0.8.0 memocap-setup install --global --yes --json
 ```
 
 Requires Node.js 22.20 or later, npm/npx, and OpenCode v1. The
@@ -44,7 +44,7 @@ Global `--repo <PATH>` selects a concrete repository instead of the working
 directory; repeat it for recall or `scope resolve`, up to eight targets. Alternatively use
 `--repository-id <ID>` for explicit ID-only selection, mutually exclusive with
 `--repo`. Writes have one target. Global `--json` returns a format-1 receipt for automation; it is not
-supported by `serve` or `ui`. Package `0.7.1`, core schema `2.3`, and receipt
+supported by `serve` or `ui`. Package `0.8.0`, core schema `2.3`, and receipt
 format `1` are independent identities.
 
 ```text
@@ -196,32 +196,28 @@ for each explicit target. The selected repository ID stays fixed through
 recall, list, remember, and readback even if its checkout later disappears. This
 frozen context does not restrict default whole-library recall.
 
-## Automatic capture
+## Learn from the current session
 
-After a normally completed user request, the plugin may run one bounded review
-and save at most one concise, evidence-backed memory. You do not need to say
-“remember” on every turn, and no write is required on any particular turn.
-Useful candidates include durable preferences or decisions and concise routes
-from a task through its tool or service/environment to a repository entry. A route can be useful
-even when detailed documentation exists; capture the conditions and source
-pointer, not a copy of the runbook. Secrets, transient state, unsupported
-assistant conclusions, and unverified outcomes are not suitable candidates.
+Run `/memory learn [topic]` in OpenCode to propose up to three durable,
+evidence-backed memories from the current session. The optional topic focuses
+the review. Candidates quote standalone lines from your earlier messages and
+use the single selected repository as their placement. Inspect the numbered
+preview for each candidate’s exact content, evidence, and placement before
+replying.
 
-The review uses at most two isolated child sessions, three generation dispatches,
-and one native write attempt. It is deliberately bounded and conservative, so it
-can skip useful information; it does not verify every natural-language fact or
-promise complete capture or a quality score. The lifecycle can fail closed on a
-repeated or ambiguous idle event and skip a valid capture. Before writing, a newly
-observed real input, busy/retry or error, session deletion, worker error/abort, or
-timeout invalidates the old review. Once writing starts, the tool callback and
-independent readback must finish; a cancel signal alone does not prove the write
-stopped. A denied host permission is
-terminal, with no CLI or shell bypass. If the write result is unknown, read first
-and never replay it. `/memory status` and `/memory why` expose capture status,
-reason, call and attempt counts, and relevant IDs without exposing candidate
-content. Automatic capture does not assign a topic, force a write, overwrite an
-existing ID, or merge records. See the [capture implementation note](docs/OPENCODE-CAPTURE-IMPLEMENTATION.md)
-for current eligibility rules and exact limits.
+- `保存 1、3` saves the selected candidates by number.
+- `全部保存` saves all candidates in the preview.
+- `取消学习` discards the preview without saving.
+
+The preview is immutable. Confirmation applies only to the candidates as shown.
+The learn workflow uses the existing `memocap_remember` host permission and
+independent readback. A verified save requires successful readback. If the
+write outcome is unknown, inspect the destination. Replaying the write can create
+a duplicate.
+
+v0.8.0 retires automatic end-of-turn capture. Use `memocap_remember` for an explicit save and
+`/memory organize` to review existing records. Previously saved memories remain
+in the library.
 
 ## Memory organization
 
@@ -348,7 +344,7 @@ an equivalent trusted encrypted network boundary; set `MEMOCAP_ADDR` to its
 `https://` endpoint. Do not publish the raw HTTP port on all host interfaces.
 
 Current JSON operations check the server version through `/v1/capabilities`,
-then use `/v1/receipt`. CLI and server must match version 0.7.1 before mutation;
+then use `/v1/receipt`. CLI and server must match version 0.8.0 before mutation;
 there is no old-request fallback or new capability negotiation. See [DEPLOYMENT.md](docs/DEPLOYMENT.md)
 for the route list, trust boundary, Compose setup, and recovery procedure.
 Remote requests carry a valid remote scope ID, and the server strictly validates
@@ -388,7 +384,7 @@ its required index without changing memory IDs or placements. Schemas `2.1`, `2.
 and malformed databases are refused without reset. Back up with SQLite's backup
 API or another WAL-aware method before the `2.2` upgrade. Changing package
 versions does not change or restore database data. Never restore an older backup
-over newer data. Package `0.7.1`, schema `2.3`, and receipt format `1` are
+over newer data. Package `0.8.0`, schema `2.3`, and receipt format `1` are
 independent identities.
 
 ## Compare
@@ -399,7 +395,7 @@ independent identities.
 | claude-mem | auto-captures sessions | Claude |
 | agentmemory | auto-captures via MCP | multi-host MCP |
 | pi-memory | markdown files | Pi |
-| this repo | bounded evidence-based capture + whole-library recall | OpenCode, local SQLite or one-token server |
+| this repo | confirmed learning + whole-library recall | OpenCode, local SQLite or one-token server |
 
 ## Source deployment
 
