@@ -3,11 +3,15 @@ import { discoveryFor, exactPlacement } from "./discovery.js";
 import { failure, packageVersion, queryTerms, repoArgs, validateRead } from "./protocol.js";
 import { invalidRequest, repositoryID } from "./targets.js";
 
+export class InvalidScopePaths extends Error {
+  code = "invalid_request";
+}
+
 function localPaths(paths, directory) {
   if (!Array.isArray(paths) || paths.length < 1 || paths.length > 8 ||
-      paths.some((entry) => typeof entry !== "string" || !entry.trim() || entry.includes("\0"))) invalidRequest();
+      paths.some((entry) => typeof entry !== "string" || !entry.trim() || entry.includes("\0"))) throw new InvalidScopePaths();
   const resolved = [...new Set(paths.map((entry) => path.resolve(directory, entry)))];
-  if (resolved.some((entry) => /[*?]/.test(entry))) invalidRequest();
+  if (resolved.some((entry) => /[*?]/.test(entry))) throw new InvalidScopePaths();
   return resolved;
 }
 
@@ -76,10 +80,15 @@ export function createOperations(runtime, rememberHooks = {}) {
   }
 
   async function recall(args, context) {
-    if (typeof args.query !== "string" || queryTerms(args.query).length === 0) invalidRequest();
+    const terms = typeof args.query === "string" ? queryTerms(args.query) : [];
+    if (!terms.length) invalidRequest();
+    return recallWithTerms(args, context, terms);
+  }
+
+  async function recallWithTerms(args, context, query) {
     const state = await current(context);
     const signal = signalFor(state, context);
-    const terms = queryTerms(args.query);
+    const terms = query ?? (state.terms?.length ? state.terms : ["memory"]);
     const selected = context.approvedTargets ? approved(context, state) : await runtime.selected(state);
     const discovery = discoveryFor(args, state.discovery);
     state.permissionKey = await runtime.readPermission.authorize({ ...context, agent: state.agent }, { operation: "recall", targets: selected, discovery });
@@ -192,7 +201,6 @@ export function createOperations(runtime, rememberHooks = {}) {
     }
     if (command === "list") {
       const [placement, offset = "0"] = argument;
-      if (!/^(repository:|domain:|universal$)/.test(placement ?? "") || !/^\d+$/.test(offset)) invalidRequest();
       await runtime.readPermission.check({ ...context, agent: state.agent });
       return request(state, ["list", "--placement", placement, "--limit", "20", "--offset", offset,
         ...repoArgs([...(await runtime.selected(state))].slice(0, 1))], context);
@@ -200,6 +208,6 @@ export function createOperations(runtime, rememberHooks = {}) {
     invalidRequest();
   }
 
-  return { targets, scope, recall, read, remember, inspect, freezeCapture,
+  return { targets, scope, recall, refreshRecall: (context) => recallWithTerms({}, context), read, remember, inspect, freezeCapture,
     async beforeRememberAsk(args, context, selected) { await rememberHooks.beforeAsk?.(args, context, selected); } };
 }
