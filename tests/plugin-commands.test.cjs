@@ -126,7 +126,7 @@ test('command registration preserves user conflict and /memory commands render a
   const fresh = {};
   await registered.commands.config(fresh);
   assert.equal(typeof fresh.command.memory.template, 'string');
-  for (const raw of ['status', 'scopes', 'list repository:A 20', 'recent']) {
+  for (const raw of ['status', 'scopes', `list ${repoID(repoPath('A'))} 20`, 'recent']) {
     const rendered = { parts: [{ type: 'text', text: fresh.command.memory.template }] };
     await registered.commands.execute({ command: 'memory', sessionID: 'A', arguments: raw }, rendered);
     const payload = JSON.parse(rendered.parts[0].text);
@@ -153,6 +153,71 @@ test('command scope and recall share session targets while remember remains a pe
   assert.equal(requested.arguments.content, query);
   assert.equal(current.rows.length, 0);
 });
+
+test('bare command recall refreshes the current query and exact discovery', async () => {
+  const current = await host();
+  const placement = repoID(repoPath('A'));
+  await current.tools.memocap_recall.execute({ query: 'release convention', placements: [placement] }, current.context);
+  const payload = await runCommand(current, 'recall');
+  assert.equal(payload.status, 'ok');
+  assert.deepEqual(payload.discovery, { kind: 'origins', placements: [placement] });
+  assert.deepEqual(current.calls.filter(({ argv }) => argv[0] === 'recall').map(({ argv }) => argv[1]),
+    ['release convention', 'release convention']);
+});
+
+test('bare command recall defaults when the session has no searchable terms', async () => {
+  const current = await host();
+  const message = user('A', 'msg-1', '...');
+  await current.runtime.capture({ sessionID: 'A' }, { message: message.info, parts: message.parts });
+  const payload = await runCommand(current, 'recall   ');
+  assert.equal(payload.status, 'ok');
+  assert.equal(current.calls.find(({ argv }) => argv[0] === 'recall').argv[1], 'memory');
+  const tool = await current.tools.memocap_recall.execute({ query: '' }, current.context);
+  assert.equal(JSON.parse(tool.output).error.code, 'invalid_request');
+});
+
+for (const [command, invalid, signature] of [
+  ['scope', ['scope', 'scope "unclosed', 'scope " "', 'scope *'], '/memory scope <PATH> [PATH...]'],
+  ['list', ['list', 'list repository:A', 'list domain:', 'list universal -1', 'list universal 0 extra'], '/memory list <PLACEMENT> [OFFSET]'],
+  ['remember', ['remember   '], '/memory remember <CONTENT>'],
+]) {
+  test(`${command} returns actionable usage for missing or malformed arguments`, async () => {
+    const current = await host();
+    for (const raw of invalid) {
+      const payload = await runCommand(current, raw);
+      assert.equal(payload.error?.code, 'invalid_arguments', raw);
+      assert.equal(payload.error.usage, signature, raw);
+    }
+    assert.equal(current.calls.length, 0);
+  });
+}
+
+test('offline command help exposes argument signatures', async () => {
+  const current = await host();
+  const payload = await runCommand(current, 'help');
+  assert.equal(payload.help.signatures.recall, '/memory recall [QUERY]');
+  assert.equal(payload.help.signatures.list, '/memory list <PLACEMENT> [OFFSET]');
+  assert.equal(current.calls.length, 0);
+});
+
+test('command usage does not replace permission denials or backend failures', async () => {
+  const blocked = await host();
+  blocked.input.client.app.agents = async () => ({ data: [{ name: 'build', permission: [
+    { permission: 'memocap_recall', pattern: 'library', action: 'deny' },
+  ] }] });
+  assert.equal((await runCommand(blocked, 'recall')).error.code, 'permission_deny');
+  assert.equal((await runCommand(blocked, 'list universal')).error.code, 'permission_deny');
+  const failed = await host();
+  failed.fail(repoPath('missing'));
+  assert.equal((await runCommand(failed, `scope "${repoPath('missing')}"`)).error.code, 'cli_failed');
+});
+
+async function runCommand(current, raw) {
+  await current.commands.config({});
+  const output = { parts: [] };
+  await current.commands.execute({ command: 'memory', sessionID: 'A', arguments: raw }, output);
+  return JSON.parse(output.parts[0].text);
+}
 
 test('relative tool targets use the actual session directory and freeze approval through execution', async () => {
   for (const [name, args] of [['memocap_scope', { paths: ['child'], query: 'release' }],

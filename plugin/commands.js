@@ -1,21 +1,35 @@
-import { memoryHelp, organizationCommand } from "./memory-help.js";
+import { exactPlacement } from "./discovery.js";
+import { commandUsage, memoryHelp, organizationCommand } from "./memory-help.js";
+import { InvalidScopePaths } from "./operations.js";
 import { failure, textPart } from "./protocol.js";
 
-function pathArguments(raw) {
-  const paths = [];
-  let token = "";
+function quotedArguments(raw) {
+  const args = [];
+  let token;
   let quote;
   for (const character of raw) {
     if (quote) {
       if (character === quote) quote = undefined;
       else token += character;
-    } else if (character === '"' || character === "'") quote = character;
-    else if (/\s/.test(character)) { if (token) { paths.push(token); token = ""; } }
-    else token += character;
+    } else if (character === '"' || character === "'") {
+      quote = character;
+      token ??= "";
+    } else if (/\s/.test(character)) {
+      if (token !== undefined) args.push(token);
+      token = undefined;
+    } else token = (token ?? "") + character;
   }
-  if (quote) throw Object.assign(new Error("Unclosed path quote"), { code: "invalid_request" });
-  if (token) paths.push(token);
-  return paths;
+  if (quote) return undefined;
+  if (token !== undefined) args.push(token);
+  return args;
+}
+
+function listArguments(args) {
+  if (!args || args.length > 2) return false;
+  const [placement, offset = "0"] = args;
+  const domain = /^domain:(?!(?:global|universal|repository)$)[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
+  return exactPlacement(placement) && (!placement.startsWith("domain:") || domain.test(placement)) &&
+    /^\d+$/.test(offset);
 }
 
 export function createCommands(operations, runtime, policy) {
@@ -29,11 +43,24 @@ export function createCommands(operations, runtime, policy) {
       const parsed = organizationCommand(raw);
       return parsed.help ?? operations.organization.preview(parsed.selection, context);
     }
-    if (command === "remember") return { status: "not_run", tool: "memocap_remember", arguments: { content: raw },
-      reason: "permission_aware_tool_required" };
-    if (command === "scope") return operations.scope({ paths: pathArguments(raw) }, context);
-    if (command === "recall") return operations.recall({ query: raw }, context);
-    const payload = await operations.inspect(command || "status", pathArguments(raw), context);
+    if (command === "remember") {
+      if (!raw.trim() || raw.includes("\0")) return commandUsage(command);
+      return { status: "not_run", tool: "memocap_remember", arguments: { content: raw }, reason: "permission_aware_tool_required" };
+    }
+    if (command === "recall") return raw.trim() ? operations.recall({ query: raw }, context) : operations.refreshRecall(context);
+    const args = quotedArguments(raw);
+    if (command === "scope") {
+      if (!args?.length) return commandUsage(command);
+      try { return await operations.scope({ paths: args }, context); }
+      catch (error) {
+        if (error instanceof InvalidScopePaths) return commandUsage(command);
+        throw error;
+      }
+    }
+    if (command === "list") {
+      if (!listArguments(args)) return commandUsage(command);
+    } else if (!args) throw Object.assign(new Error("Unclosed argument quote"), { code: "invalid_request" });
+    const payload = await operations.inspect(command || "status", args, context);
     return (!command || command === "status") && policy ? { ...payload, policy } : payload;
   }
 
