@@ -50,20 +50,7 @@ async function prepare(root, evidence) {
   } catch (error) { evidence.cleanup.package = await packaged.cleanup(); throw error; }
 }
 
-function captureExtraction(body) {
-  const content = body.messages.findLast((message) => message.role === 'user')?.content;
-  const text = typeof content === 'string' ? content : (content || [])
-    .filter((part) => part.type === 'text').map((part) => part.text).join('');
-  try {
-    const packet = JSON.parse(text);
-    return packet !== null && typeof packet === 'object' && Array.isArray(packet.evidence);
-  } catch (error) {
-    if (error instanceof SyntaxError) return false;
-    throw error;
-  }
-}
-
-async function wireProvider(options = {}) {
+async function wireProvider() {
   const requests = [];
   const responses = [];
   const errors = [];
@@ -77,9 +64,8 @@ async function wireProvider(options = {}) {
       const body = JSON.parse(raw);
       assert.equal(body.model, 'wire-model');
       requests.push({ method: request.method, url: request.url, body });
-      const step = options.emptyCaptureExtraction && captureExtraction(body)
-        ? { text: JSON.stringify({ candidates: [] }) }
-        : responses.shift() || { text: 'Local wire fixture completed.' };
+      const queued = responses.shift();
+      const step = (typeof queued === 'function' ? queued(body) : queued) || { text: 'Local wire fixture completed.' };
        const calls = step.tools ?? (step.tool ? [step] : []);
        const delta = calls.length ? { role: 'assistant', tool_calls: calls.map((call, index) => ({ index,
          id: `call_${requests.length}${index ? `_${index}` : ''}`, type: 'function', function: {
@@ -111,7 +97,7 @@ async function startHost(fixture, provider, evidence) {
     model: 'wire/wire-model', small_model: 'wire/wire-model',
     enabled_providers: ['wire'], share: 'disabled', autoupdate: false,
     permission: { '*': 'deny', skill: 'allow', read: 'allow', external_directory: 'allow',
-      memocap_scope: 'allow', memocap_remember: 'allow', memocap_organize: 'allow',
+       memocap_scope: 'allow', memocap_remember: 'allow', memocap_organize: 'allow', memocap_learn: 'allow',
       ...(installed.permission?.memocap_recall ? { memocap_recall: installed.permission.memocap_recall } : {}),
       ...(installed.permission?.memocap_read ? { memocap_read: installed.permission.memocap_read } : {}) },
     provider: { wire: { npm: '@ai-sdk/openai-compatible', name: 'Local deterministic wire fixture',
@@ -122,6 +108,11 @@ async function startHost(fixture, provider, evidence) {
   const configFile = fixture.config;
   mergeHostConfig(configFile, config);
   const env = fixture.env;
+  const ripgrep = process.env.MEMOCAP_TEST_RIPGREP;
+  if (ripgrep) {
+    assert.ok(path.isAbsolute(ripgrep));
+    env.PATH = `${path.dirname(ripgrep)}${path.delimiter}${env.PATH}`;
+  }
   const reservation = require('node:net').createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');

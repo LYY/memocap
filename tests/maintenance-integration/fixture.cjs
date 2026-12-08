@@ -61,7 +61,7 @@ async function fixture(context, options = {}) {
   runtime.config(base.config);
   const operations = createOperations(runtime);
   const maintenance = createMaintenance(base.input, runtime, { invoke, ...options });
-  const tools = createTools(operations, undefined, maintenance);
+  const tools = createTools(operations, maintenance);
   maintenance.config(base.config);
   const user = { message: { id: 'user-1', role: 'user', agent: 'build', model: { providerID: 'wire', modelID: 'wire-model' } },
     parts: [{ id: 'user-part', type: 'text', text: 'Check current route' }] };

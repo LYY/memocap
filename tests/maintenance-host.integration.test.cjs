@@ -66,7 +66,7 @@ for (const { scenario, prefix } of [
         const data = userPacket(provider);
         assert.equal(data.stage, 'commit');
         return { operation: data.operation, proposal_id: data.proposal_id };
-      } }, { text: '{"candidates":[]}' });
+      } });
     await host.prompt(session, `${prefix}${quote} Use the adopted memory to perform this task.`);
     const result = await control.wait((event) => event.phase === 'maintenance.review' && event.parentID === session.id);
     evidence.result = result;
@@ -90,6 +90,4 @@ for (const { scenario, prefix } of [
     assert.equal(evidence.activity.events.length, 1);
     assert.equal(evidence.activity.events[0].detail.metadata.action, 'maintain_update');
     assert.equal(evidence.activity.events[0].context.session_id, asks[0].sessionID);
-    await host.captureDone(session);
-    assert.equal(provider.requests.length, 7);
   });

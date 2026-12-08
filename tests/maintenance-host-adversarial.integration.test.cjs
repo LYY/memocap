@@ -72,7 +72,6 @@ scenario('id-star-grant', { permission: (pattern) => ({ [pattern.replace(/:1$/, 
   assert.equal(evidence.result.status, 'committed');
   assert.equal(spawns(host).length, 1);
   assert.equal(content(host).content, revised);
-  await host.captureDone(parent);
 });
 scenario('native-ask-reject', {}, async (host, evidence) => {
   const parent = await host.parent('ask');
@@ -143,11 +142,10 @@ scenario('response-lost', { nativeMode: 'lost' }, async (host, evidence) => {
   assert.equal(host.control.events.findLast((event) => event.phase === 'tool.result' && event.name === 'memocap_maintain').result.no_replay, true);
   assert.equal(spawns(host).length, 1);
   assert.equal(content(host).content, revised);
-  await host.captureDone(parent);
   const proposal = host.control.events.find((event) => event.phase === 'ask' && event.request.permission === 'memocap_maintain').request.metadata.proposal_id;
   evidence.replay_boundary = { event_cursor: host.control.events.length, request_cursor: host.provider.requests.length,
     pending_responses: structuredClone(host.provider.responses), proposal_id: proposal };
-  assert.deepEqual(evidence.replay_boundary.pending_responses, [{ text: '{"candidates":[]}' }]);
+  assert.deepEqual(evidence.replay_boundary.pending_responses, []);
   host.provider.responses.shift();
   host.provider.responses.push({ tool: 'memocap_maintain', args: { operation: 'apply', proposal_id: proposal } }, { text: 'Replay rejected.' });
   const reply = await host.prompt(parent, 'Try the same proposal again.');

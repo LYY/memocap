@@ -160,48 +160,22 @@ export function createOperations(runtime, rememberHooks = {}) {
       warnings: [...(receipt.warnings ?? []), ...(checked.status === "ok" ? [] : [{ code: "readback_failed" }])] };
   }
 
-  async function freezeCapture(context, { target, content, type = "context", tags = [], topic, guard, beforeSpawn }) {
-    if (!target || !repositoryID.test(target.repository_id) || !exactPlacement(target.placement) ||
-        (target.placement.startsWith("repository:") && target.placement !== target.repository_id) ||
-        typeof content !== "string" || !content.trim() || content.includes("\0")) invalidRequest();
-    const { repository_id: repository, placement } = target;
-    const args = Object.freeze({ content: content.trim(), type, tags: Object.freeze([...tags]), topic,
-      ...(placement === "universal" ? { universal: true } :
-        placement.startsWith("domain:") ? { domain: placement.slice(7) } : {}) });
-    const selected = await targets(context);
-    if (selected.length !== 1 || selected[0].repository_id !== repository) invalidRequest();
-    const frozenContext = { ...context, approvedTargets: selected, beforeSpawn };
-    let consumed = false;
-    return Object.freeze({ args, targets: selected, async execute() {
-      if (consumed) invalidRequest();
-      consumed = true;
-      await guard?.("before_ask");
-      approved(frozenContext, await current(frozenContext));
-      await rememberHooks.beforeAsk?.(args, frozenContext, selected);
-      await frozenContext.ask({ permission: "memocap_remember", patterns: [repository], always: [repository],
-        metadata: { operation: "remember", targets: selected, placement } });
-      await guard?.("before_commit");
-      return remember(args, frozenContext);
-    } });
-  }
-
   async function inspect(command, argument, context) {
     const state = await current(context);
     if (command === "status") {
       const receipts = [];
       for (const target of await runtime.selected(state)) receipts.push(await request(state, ["status", "--read-only", ...repoArgs([target])], context));
       return { status: "ok", plugin_version: packageVersion, targets: state.targets, receipts,
-        current: state.last ?? { status: "not_run" }, capture: runtime.captureStatus?.(state.sessionID),
+        current: state.last ?? { status: "not_run" },
         maintenance: runtime.maintenanceStatus?.(state.sessionID), warnings: runtime.warnings };
     }
     if (command === "scopes") return request(state, ["scope", "list", "--all"], context);
     if (command === "recent") return request(state, ["activity", "list", "--writes", "--limit", "20", "--session", state.sessionID], context);
     if (command === "why") {
       const operationID = state.last?.activity_operation_id ?? state.last?.operation_id;
-      const capture = runtime.captureStatus?.(state.sessionID);
       const maintenance = runtime.maintenanceStatus?.(state.sessionID);
-      if (!operationID) return { status: "not_run", current: state.last ?? { status: "not_run" }, capture, maintenance };
-      return { ...await request(state, ["activity", "show", operationID], context), current: state.last, capture, maintenance };
+      if (!operationID) return { status: "not_run", current: state.last ?? { status: "not_run" }, maintenance };
+      return { ...await request(state, ["activity", "show", operationID], context), current: state.last, maintenance };
     }
     if (command === "list") {
       const [placement, offset = "0"] = argument;
@@ -212,6 +186,6 @@ export function createOperations(runtime, rememberHooks = {}) {
     invalidRequest();
   }
 
-  return { targets, scope, recall, refreshRecall: (context) => recallWithTerms({}, context), read, remember, inspect, freezeCapture,
+  return { targets, scope, recall, refreshRecall: (context) => recallWithTerms({}, context), read, remember, inspect,
     async beforeRememberAsk(args, context, selected) { await rememberHooks.beforeAsk?.(args, context, selected); } };
 }

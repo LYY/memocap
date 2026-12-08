@@ -58,7 +58,7 @@ Use permission-aware tools for memory operations. Permission denial is terminal;
 
 - `memocap_remember` writes one new memory to its selected placement. It does not accept an ID or force flag. Confirm the placement and reason in the response.
 - Reuse a plugin result only when its independent readback succeeded. Use `memocap_read` with the selected ID and exact placement to verify a record; preserve existing IDs and metadata. Confirm every write by independent readback before reporting success.
-- Explicit changes to existing content require a currently supported, permission-aware operation bound to the exact ID and placement. Automatic post-use changes use only the frozen-proposal flow below, never a direct parent write. Choosing `--topic` also needs authorization. Never overwrite based on similarity alone.
+- Explicit changes to existing content require a currently supported, permission-aware operation bound to the exact ID and placement. Choosing `--topic` also needs authorization. Never overwrite based on similarity alone.
 - Deletion, copying, moving, domain creation, and full inventory are separate actions. Do not infer permission for them from a request to remember a fact.
 
 ## Complete source reads
@@ -69,27 +69,8 @@ For an explicit request to review or reorganize existing records, stop and read 
 
 ## Actual adoption and post-use maintenance
 
-Recall makes a record available as reference; it does not declare adoption. When a memory actually informs work, read the exact `id` and `placement` with `memocap_read`. Only a successful, unchanged, full read from the local backend in the observed parent task can return `maintenance_read` with `receipt_id`, `id`, `placement`, and `content_hash`. If that object is absent, including after a partial, changed, remote, failed, or out-of-task read, do not invent a receipt or use another route.
+Recall makes a record available as reference. When a memory actually informs work, read the exact `id` and `placement` with `memocap_read`. A successful, unchanged, full local read in the observed parent task can return `maintenance_read` with `receipt_id`, `id`, `placement`, and `content_hash`. With that receipt, call `memocap_maintain` with `operation: "use"`, the exact returned fields, and `statements` containing the distinct exact quotes relied on. Each quote must occur once in the source. The limit is 8 quotes totaling 800 Unicode code points, with one declaration per receipt and three records per task.
 
-Declare actual use through `memocap_maintain` with `operation: "use"` and the exact returned fields:
+Post-use maintenance reviews only declared records against evidence observed in the current task. Only the host-bound commit worker can apply a frozen proposal by calling `memocap_maintain` with `operation: "apply"` and its `proposal_id`. It requires both native permission and a dedicated persistent grant under `permission.memocap_maintain` for its exact database, placement, operation, and record ID. Each merge participant needs a matching grant. Patterns end in `/id:N` or `/id:*`, with one `id:` segment. Configure grants only with explicit authorization. A bare tool allow, library-read grant, or organization approval does not qualify.
 
-```json
-{
-  "operation": "use",
-  "receipt_id": "<returned receipt_id>",
-  "id": 7,
-  "placement": "<exact placement>",
-  "content_hash": "<returned SHA-256>",
-  "statements": ["<exact quote used from the full body>"]
-}
-```
-
-Each nonempty statement must be an exact quote that occurs once in the full body. Use distinct quotes only for content actually relied on; there may be at most 8, totaling no more than 800 Unicode code points. A receipt is bound to the same task and can be declared once; at most 3 records can be declared in one task. This is a bounded attestation, not proof of mental reliance.
-
-Automatic post-use maintenance reviews only declared records against evidence observed in the current task. It does not inventory or reorganize the library, read extra files or websites, or run a background source scanner. It may leave records unchanged or produce one frozen update, merge, or delete proposal; there is no `propose` operation. The ordinary parent agent cannot directly apply a proposal. Only its host-bound commit worker can apply the frozen proposal with one exact `memocap_maintain` `operation: "apply"` call and its `proposal_id`.
-
-Sources can disappear or change. Missing files, 404, timeout, offline or denied access, age, preference, or a whole-source hash change alone do not establish staleness or authorize deletion. Preserve useful historical facts, unique conditions, and other remaining value. For operational use, verify current authority through the normal user-authorized task path. A storage readback proves the saved record state, not source freshness; the maintenance worker cannot supplement its evidence with file or web reads.
-
-Applying a proposal requires a dedicated persistent grant for its exact database, placement, operation, and record ID, plus actual native host permission. Configure only an explicitly authorized grant under `permission.memocap_maintain`, mapping the exact target pattern to `allow`; a bare `memocap_maintain: allow`, library-read grant, or organization permission is not this grant. A pattern ends in `/id:N` or `/id:*`, with one `id:` segment. Every merge participant needs its matching grant. Effective deny is terminal, and the commit still requires the native permission request and current permission and snapshot checks. Never configure grants automatically. `memocap_organize` and its `confirmed: true` argument belong only to a separately requested organization action and cannot simulate maintenance permission.
-
-If a dispatched write or its readback is uncertain, read the exact target to establish current state and never replay the write. For whole-library review or organization, act only on an explicit user request and follow the complete [memory organization guide](memory-organization.md). Reuse verified automatic results instead of writing duplicate records.
+Verify current authority through the normal user-authorized task path before operational use. A missing source, denied access, age, or a changed source hash alone cannot establish staleness or authorize deletion. Preserve useful historical facts and unique conditions. A storage readback verifies the saved record state only. If a write or readback is uncertain, read the exact target and never replay the write.

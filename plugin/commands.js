@@ -32,13 +32,14 @@ function listArguments(args) {
     /^\d+$/.test(offset);
 }
 
-export function createCommands(operations, runtime, policy) {
+export function createCommands(operations, runtime, policy, learn) {
   let registered = false;
-  const definition = { description: "Memory help, organize, status, scopes, list, recent, why; scope, recall, or request remember.",
+  const definition = { description: "Memory help, learn, organize, status, scopes, list, recent, why; scope, recall, or request remember.",
     template: "memocap /memory request; command hook supplies the actual structured receipt." };
 
   async function dispatch(command, raw, context) {
     if (command === "help") return memoryHelp("help", raw.trim().length > 0);
+    if (command === "learn") return learn?.start(context.sessionID, raw.trim()) ?? { status: "blocked", error: { code: "learn_unavailable" } };
     if (command === "organize") {
       const parsed = organizationCommand(raw);
       return parsed.help ?? operations.organization.preview(parsed.selection, context);
@@ -85,7 +86,7 @@ export function createCommands(operations, runtime, policy) {
           messageID: output.parts.find((part) => part.messageID)?.messageID });
       } catch (error) { payload = failure(error); }
       const state = runtime.stateFor(input.sessionID);
-      const quiet = ["organize", "help"].includes(parsed?.[1]);
+      const quiet = ["organize", "help", "learn"].includes(parsed?.[1]);
       if (quiet) runtime.invalidate(state);
       state.messageID = output.parts.find((part) => part.messageID)?.messageID ?? state.messageID;
       output.parts.splice(0, output.parts.length,

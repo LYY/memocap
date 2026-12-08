@@ -12,10 +12,10 @@ OpenCode 是唯一官方支持的集成。插件通过包内绝对路径的 CLI 
 
 ## 安装
 
-为当前用户安装 v0.7.1 CLI、OpenCode 插件和运行时 skill：
+为当前用户安装 v0.8.0 CLI、OpenCode 插件和运行时 skill：
 
 ```sh
-npx --yes --package @lyy-gh/memocap@0.7.1 memocap-setup install --global --yes --json
+npx --yes --package @lyy-gh/memocap@0.8.0 memocap-setup install --global --yes --json
 ```
 
 需要 Node.js 22.20 或更高版本、npm/npx，以及 OpenCode v1。
@@ -33,7 +33,7 @@ Agent 进行已获授权的非交互安装或更新时，按[Agent 指南](docs/
 全局 `--repo <PATH>` 显式选择真实仓库路径；recall 和 `scope resolve` 可重复指定，最多八个目标。
 也可使用与 `--repo` 互斥的 `--repository-id <ID>` 直接选择明确的 repository ID。
 写操作始终只有一个目标。全局 `--json` 返回 format-1 receipt，供自动化使用；
-`serve` 和 `ui` 不支持它。package `0.7.1`、core schema `2.3`、receipt format
+`serve` 和 `ui` 不支持它。package `0.8.0`、core schema `2.3`、receipt format
 `1` 是彼此独立的标识。
 
 ```text
@@ -154,23 +154,22 @@ Recall/injection 最长保留 30 天、最多 10,000 条；write 元数据最多
 准备进入模型输入不证明模型理解或采用。权限及显式切换目标规则见
 [runtime skill](skills/memocap/SKILL.md)。
 
-## 自动捕获
+## 从当前会话学习
 
-一次正常完成的用户请求后，插件最多执行一次有界 review，并可保存一条简洁、有证据的
-记忆。不必每轮都说“记住”，也不要求每轮都写入。候选可包括长期偏好、决策，以及从任务到
-所用 tool 或 service/environment，再到 repository 入口的简洁路线。即使详细文档已经存在，这类路线仍可能有用；
-应保存适用条件和来源指针，而不是复制 runbook。秘密、临时状态、没有依据的 assistant
-结论和未经验证的结果不适合作为候选。
+在 OpenCode 中运行 `/memory learn [topic]`，从当前会话提议最多三条有证据、可长期复用的
+记忆。可选的 `topic` 用于聚焦本次回顾。候选逐字引用你此前消息中的独立一行，保存目标为
+当前选定的单个仓库。回复前先检查编号预览中的准确正文、证据和 placement。
 
-Review 最多使用两个隔离 child session、三次 generation dispatch 和一次原生写入尝试。
-这个流程有意保持有界和保守，因此可能跳过有用信息；它不会验证所有自然语言事实，也不
-承诺捕获所有内容或提供质量分数。重复或含糊的 idle 事件可能触发 fail-closed，跳过本来
-有效的捕获。写入前若观察到新的真实输入、busy/retry 或 error、会话删除、worker error/abort
-或超时，旧 review 会失效。写入开始后，必须等待真实工具 callback 和独立读回完成；单有取消
-信号不能证明写入已停止。宿主权限拒绝是终态，不会通过 CLI 或 shell 绕过。写入结果未知时先读，不重放。
-`/memory status` 和 `/memory why` 展示捕获状态、原因、调用与尝试次数及相关 ID，不展示
-候选正文。自动捕获不会设置 topic、强制写入、覆盖现有 ID 或合并记录。当前准入规则和精确
-限制见[捕获实现说明](docs/OPENCODE-CAPTURE-IMPLEMENTATION.md)。
+- `保存 1、3` 按编号保存选中的候选。
+- `全部保存` 保存预览中的所有候选。
+- `取消学习` 丢弃预览，不保存任何候选。
+
+预览不可修改。确认仅适用于预览中展示的候选及其内容。保存沿用 `memocap_remember` 的
+宿主权限检查和独立读回。读回成功后才报告保存已验证。写入结果不明确时先检查目标，重放写入
+可能产生重复记忆。
+
+v0.8.0 退役回合结束后的自动捕获。显式保存可用
+`memocap_remember`，检查已有记录可用 `/memory organize`。此前已保存的记忆仍保留在库中。
 
 ## 记忆整理
 
@@ -275,7 +274,7 @@ Bearer 鉴权不提供传输保密性或完整性。默认 Compose 部署只在�
 接口发布原始 HTTP 端口。
 
 当前 JSON 操作通过 `/v1/capabilities` 检查 server 版本，再调用 `/v1/receipt`；
-CLI 与 server 必须匹配 0.7.1，版本不符在 mutation 前拒绝，无旧请求 fallback 或新增能力协商。route、trust boundary、
+CLI 与 server 必须匹配 0.8.0，版本不符在 mutation 前拒绝，无旧请求 fallback 或新增能力协商。route、trust boundary、
 Compose 和 recovery 流程见[DEPLOYMENT.md](docs/DEPLOYMENT.md)。服务器严格校验
 remote repository ID。
 
@@ -305,7 +304,7 @@ registry、当前 repository attachment、精确 placement 和 operation fingerp
 schema `2.3`；只有精确且受支持的 schema `2.2` 可以升级到 `2.3`，仅重建 activity 表及其
 必需索引，不改变 memory ID 或 placement。schema `2.1`、`2.0`、`1.0`、预版本、未知、未来版本和畸形数据库会被拒绝，
 不会 reset。升级 `2.2` 前，使用 SQLite backup API 或其他 WAL-aware 方法备份。切换
-package 版本不会更改或恢复数据库数据。不要用旧备份覆盖更新的数据。package `0.7.1`、
+package 版本不会更改或恢复数据库数据。不要用旧备份覆盖更新的数据。package `0.8.0`、
 schema `2.3` 和 receipt format `1` 是彼此独立的标识。
 
 ## 对照
@@ -316,7 +315,7 @@ schema `2.3` 和 receipt format `1` 是彼此独立的标识。
 | claude-mem | 自动抓会话 | Claude |
 | agentmemory | 自动抓，多端 MCP | 多端 MCP |
 | pi-memory | markdown | 只 Pi |
-| 本仓库 | 有界证据捕获 + 全库 recall | 仅 OpenCode，本机 SQLite 或带 token 的服务器 |
+| 本仓库 | 用户确认后学习保存 + 全库 recall | 仅 OpenCode，本机 SQLite 或带 token 的服务器 |
 
 ## 源码部署
 

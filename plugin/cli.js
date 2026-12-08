@@ -1,7 +1,7 @@
 import { captureExecutionProfile } from './capture/execution-profile.js';
-import { createCapture } from "./capture/index.js";
 import { createCommands } from "./commands.js";
 import { composeHooks } from "./hooks.js";
+import { createLearn } from "./learn.js";
 import { createMaintenance } from "./maintenance/runtime.js";
 import { createOperations } from "./operations.js";
 import { createOrganization } from "./organization.js";
@@ -16,8 +16,8 @@ export async function memocap(input, options = {}) {
   const policy = loadPolicy(options);
   const runtime = createRecallRuntime(input, options);
   const operations = { ...createOperations(runtime), organization: createOrganization(runtime, policy) };
-  const commands = createCommands(operations, runtime, policy.provenance);
+  const learn = createLearn(input, operations);
+  const commands = createCommands(operations, runtime, policy.provenance, learn);
   const maintenance = createMaintenance({ ...input, captureExecutionMs: profile.capture_ms, maintenanceExecutionMs: profile.maintenance_ms, maintenanceObservation: options.maintenanceObservation }, runtime);
-  const capture = createCapture({ ...input, captureExecutionMs: profile.capture_ms, maintenanceExecutionMs: profile.maintenance_ms, captureObservation: options.captureObservation, captureCoordinator: maintenance.coordinator }, runtime, operations);
-  return composeHooks({ runtime, operations, commands, maintenance, capture, policy });
+  return composeHooks({ runtime, operations, commands, maintenance, policy, learn });
 }

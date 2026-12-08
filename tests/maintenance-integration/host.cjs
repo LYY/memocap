@@ -14,13 +14,7 @@ function userPacket(provider) {
   const content = provider.requests.at(-1).body.messages.findLast((message) => message.role === 'user').content;
   return JSON.parse(typeof content === 'string' ? content : content.filter((part) => part.type === 'text').map((part) => part.text).join(''));
 }
-function captureDone(control, session) {
-  return control.wait((event) => event.phase === 'native.finished' && event.args[0] === 'activity' &&
-    event.args[1] === 'record' && JSON.parse(event.args[event.args.indexOf('--payload') + 1]).detail.phase === 'capture_review' &&
-    JSON.parse(event.args[event.args.indexOf('--payload') + 1]).context.session_id === session.id);
-}
 async function maintenanceHost(version, evidence, options = {}) {
-  const { selectedHost } = options;
   const { MEMOCAP_MAINTENANCE_HOST_EXECUTABLE: explicitHost, MEMOCAP_MAINTENANCE_HOST_EXPECTED_VERSION: explicitVersion } = process.env;
   if (explicitHost !== undefined || explicitVersion !== undefined) {
     assert.ok(explicitHost && explicitVersion, 'MEMOCAP_MAINTENANCE_HOST_EXECUTABLE and MEMOCAP_MAINTENANCE_HOST_EXPECTED_VERSION must be set together');
@@ -29,15 +23,7 @@ async function maintenanceHost(version, evidence, options = {}) {
     assert.equal(explicitVersion, version, 'expected host version must match the scenario version');
   }
   const explicitBinary = explicitHost ? fs.realpathSync(explicitHost) : undefined;
-  if (selectedHost) {
-    assert.ok(isSupportedHost(selectedHost.version), 'capture host must be an exact OpenCode v1 version');
-    assert.equal(selectedHost.version, version, 'capture host version must match the scenario version');
-    assert.ok(path.isAbsolute(selectedHost.executable), 'capture host executable must be an absolute path');
-    if (explicitBinary) assert.equal(explicitBinary, selectedHost.executable, 'explicit maintenance host conflicts with the capture host');
-    assert.equal(fs.realpathSync(selectedHost.executable), selectedHost.executable, 'capture host path changed');
-    assert.equal(digest(fs.readFileSync(selectedHost.executable)), selectedHost.sha256, 'capture host bytes changed');
-  }
-  const binary = selectedHost?.executable ?? explicitBinary ??
+  const binary = explicitBinary ??
     (version === '1.19.5' ? '/opt/homebrew/bin/opencode' : process.env.MEMOCAP_MAINTENANCE_HOST_1193);
   assert.ok(binary, 'MEMOCAP_MAINTENANCE_HOST_1193 must name an existing official host; no install');
   const files = ['package.json', 'plugin/cli.js', 'plugin/operations.js', 'plugin/tools.js',
@@ -56,9 +42,8 @@ async function maintenanceHost(version, evidence, options = {}) {
     const observedVersion = actual.stdout.trim();
     assert.equal(observedVersion, version);
     const sha256 = digest(fs.readFileSync(binary));
-    if (selectedHost) assert.equal(sha256, selectedHost.sha256, 'capture host bytes changed');
     evidence.host = { version: observedVersion, sha256 };
-    if (selectedHost || explicitBinary) evidence.host.executable = binary;
+    if (explicitBinary) evidence.host.executable = binary;
   } catch (error) {
     fs.rmSync(root, { recursive: true, force: true });
     evidence.cleanup.sandbox_removed = !fs.existsSync(root);
@@ -119,8 +104,7 @@ async function maintenanceHost(version, evidence, options = {}) {
       assert.equal(result.status, 0, result.stderr);
       return result.stdout;
     };
-    return { root, env, database, pattern, cli, sql, control, provider, host, client, unwrap, parent, prompt,
-      captureDone: (session) => captureDone(control, session), close };
+    return { root, env, database, pattern, cli, sql, control, provider, host, client, unwrap, parent, prompt, close };
   } catch (error) { await close(); throw error; }
 }
-module.exports = { maintenanceHost, userPacket, captureDone };
+module.exports = { maintenanceHost, userPacket };
