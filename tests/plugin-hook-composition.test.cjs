@@ -5,7 +5,7 @@ const { productionProbe } = require('./plugin-probe/production.cjs');
 {
   for (const tool of ['memocap_maintain', 'memocap_organize', 'memocap_scope', 'memocap_recall', 'memocap_read', 'memocap_remember']) {
     test(`plugin restores the complete ${tool} receipt after host truncation`, async (context) => {
-      const probe = await productionProbe();
+      const probe = await productionProbe({ systemRoot: process.env.SystemRoot });
       const factory = (await probe.load('../../plugin/index.js')).namespace.default.server;
       const hooks = await factory({ directory: '/synthetic/project', client: { session: {} } }, { invoke: async () => assert.fail('native_forbidden') });
       context.after(() => hooks.dispose());
@@ -20,7 +20,7 @@ const { productionProbe } = require('./plugin-probe/production.cjs');
   for (const [tool, metadata] of [['read', { memocap_complete_output: 'private', truncated: true }],
     ['memocap_read', { memocap_complete_output: 4, truncated: true }], ['memocap_read', undefined]]) {
     test(`plugin leaves unrelated or incomplete output untouched: ${tool}/${typeof metadata?.memocap_complete_output}`, async (context) => {
-      const probe = await productionProbe();
+      const probe = await productionProbe({ systemRoot: process.env.SystemRoot });
       const factory = (await probe.load('../../plugin/index.js')).namespace.default.server;
       const hooks = await factory({ directory: '/synthetic/project', client: { session: {} } }, { invoke: async () => assert.fail('native_forbidden') });
       context.after(() => hooks.dispose());
