@@ -7,20 +7,15 @@ function toolOutput(payload) {
   return { title: `memocap: ${payload.status}`, output, metadata: { status: payload.status, memocap_complete_output: output } };
 }
 
-export function createTools(operations, capture, maintenance) {
+export function createTools(operations, maintenance, learn) {
   function permitted(name, schema, description) {
     return tool({ description, args: schema,
       async execute(args, context) {
         if (maintenance?.owns(context.sessionID)) return toolOutput({ status: "blocked", error: { code: "unbound_tool" } });
-        if (capture?.owns(context.sessionID)) {
-          if (name !== "remember") return toolOutput({ status: "blocked", error: { code: "unbound_tool" } });
-          return toolOutput(await capture.execute(args, context));
-        }
         const parsed = tool.schema.object(schema).safeParse(args);
         if (!parsed.success) return toolOutput({ status: "failed", error: { code: "invalid_request" } });
         if (parsed.data.tags) Object.freeze(parsed.data.tags);
         Object.freeze(parsed.data);
-        const observeRead = name === 'read' ? capture?.read?.(context) : undefined;
         if ((name === "scope" && ((parsed.data.paths === undefined) === (parsed.data.repository_ids === undefined)))) {
           return toolOutput({ status: "failed", error: { code: "invalid_request" } });
         }
@@ -39,7 +34,6 @@ export function createTools(operations, capture, maintenance) {
         try {
           const receipt = await operations[name](parsed.data, { ...context, approvedTargets: targets });
           const registered = name === 'read' && maintenance ? await maintenance.registerRead(receipt, parsed.data, context) : receipt;
-          observeRead?.(registered, parsed.data);
           return toolOutput(registered);
         }
         catch (error) { return toolOutput(error?.status === "blocked" ? { status: "denied", error: { code: error.code } } : failure(error)); }
@@ -49,14 +43,23 @@ export function createTools(operations, capture, maintenance) {
 
   const text = tool.schema.string().min(1);
   return {
-    ...(maintenance ? { memocap_maintain: maintenanceTool({ execute: (args, context) => capture?.owns(context.sessionID) && !maintenance.owns(context.sessionID) ?
-      { status: "blocked", error: { code: "unbound_tool" } } : maintenance.execute(args, context) }) } : {}),
+    ...(learn ? { memocap_learn: tool({
+      description: "Propose session memories after /memory learn, or save the exact preview selection from a subsequent user reply.",
+      args: { operation: tool.schema.enum(["propose", "save"]), candidates: tool.schema.array(tool.schema.object({
+        content: text, source_message_id: text.optional(), evidence_quote: text.optional(),
+      })).max(24).optional() },
+      async execute(args, context) {
+        if (maintenance?.owns(context.sessionID)) return toolOutput({ status: "blocked", error: { code: "unbound_tool" } });
+        return toolOutput(await learn.execute(args, context));
+      },
+    }) } : {}),
+    ...(maintenance ? { memocap_maintain: maintenanceTool(maintenance) } : {}),
     ...(operations.organization ? { memocap_organize: tool({
       description: "Page/read complete local organization snapshots, or apply one concretely user-confirmed group. Read instruction_pointer first; use preview database identity on later calls. Apply requires confirmed=true plus host permission; unknown outcomes must never be replayed.",
       args: { operation: tool.schema.enum(["page", "read", "apply"]), request: text,
         database: text.optional(), confirmed: tool.schema.boolean().optional() },
       async execute(args, context) {
-        if (capture?.owns(context.sessionID) || maintenance?.owns(context.sessionID)) return toolOutput({ status: "blocked", error: { code: "unbound_tool" } });
+        if (maintenance?.owns(context.sessionID)) return toolOutput({ status: "blocked", error: { code: "unbound_tool" } });
         return toolOutput(await operations.organization.permitted(args, context));
       },
     }) } : {}),

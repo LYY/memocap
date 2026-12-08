@@ -191,6 +191,41 @@ test('official OpenCode 1.19.3 loads memocap and sends recalled references to a 
       assert.ok(recent.events.some((event) => event.operation_id === savedReceipt.operation_id),
         'recent includes the actual host write');
       evidence.session_isolation = await sessionIsolation(host, provider, { session, seed });
+      await command(`scope "${fixture.directories.A}"`);
+      const learnedContent = 'For this repository, verify release artifacts before upgrading.';
+      const source = await prompt(learnedContent);
+      const learnBefore = fixture.cli(['list', '--repo', fixture.directories.A]).returned_ids;
+      provider.responses.push({ tool: 'memocap_learn', args: { operation: 'propose', candidates: [
+        { content: learnedContent, source_message_id: source.info.parentID },
+      ] } }, (body) => {
+        const result = body.messages.findLast((message) => message.role === 'tool');
+        const preview = JSON.parse(result.content);
+        assert.equal(preview.status, 'preview');
+        return { text: preview.text };
+      });
+      assert.equal((await command('learn release')).status, 'learn_requested');
+      assert.deepEqual(fixture.cli(['list', '--repo', fixture.directories.A]).returned_ids, learnBefore);
+      const learnOutput = async () => {
+        const history = await host.api(`/session/${session.id}/message`);
+        const part = history.flatMap((message) => message.parts).findLast((entry) =>
+          entry.type === 'tool' && entry.tool === 'memocap_learn');
+        assert.equal(part?.state.status, 'completed', JSON.stringify(part));
+        return JSON.parse(part.state.output);
+      };
+      const preview = await learnOutput();
+      assert.deepEqual(preview.candidates.map(({ content, placement }) => ({ content, placement })),
+        [{ content: learnedContent, placement: seed.placement }]);
+      assert.match(preview.text, /保存 1、3/u);
+      provider.responses.push({ tool: 'memocap_learn', args: { operation: 'save' } }, { text: 'Saved.' });
+      await prompt('保存 1');
+      const learned = await learnOutput();
+      assert.equal(learned.status, 'saved', JSON.stringify(learned));
+      assert.deepEqual(learned.results.map(({ index, placement }) => ({ index, placement })),
+        [{ index: 1, placement: seed.placement }]);
+      const learnAfter = fixture.cli(['list', '--repo', fixture.directories.A]);
+      assert.equal(learnAfter.results.find((entry) => entry.memory.id === learned.results[0].id)?.memory.content,
+        learnedContent);
+      evidence.learn = learned;
       for (const request of provider.requests) {
         for (const message of request.body.messages.filter((entry) => entry.role === 'user')) {
           if (!Array.isArray(message.content)) continue;

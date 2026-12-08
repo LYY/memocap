@@ -43,12 +43,10 @@
 | --- | --- | --- | --- |
 | 原生完整测试 | `cargo test --locked` | 全部测试组与 doctest 通过 | `rust-final-v060.log` |
 | Node 合同测试 | `node scripts/test-node-contracts.mjs` | 953 通过、22 按平台或显式开关跳过、0 失败 | `node-final-v060.log` |
-| SDK 对应宿主中的捕获与跨仓链 | `MEMOCAP_CAPTURE_E2E=1 MEMOCAP_CAPTURE_PACKAGED_HOST=1 node --test tests/opencode-capture.integration.test.cjs` | OpenCode 1.19.3，24 场景通过 | `capture-chain-final-v060-host1193-r2.json`、同名 `.log` |
-| 本机宿主版本中的相同链路 | `MEMOCAP_CAPTURE_E2E=1 node --test tests/opencode-capture.integration.test.cjs` | OpenCode 1.19.5，24 场景通过 | `capture-chain-final-v060-host1195-r2.json`、同名 `.log` |
 | 环境、冲突与全文读取 | `MEMOCAP_APPLICABILITY_E2E=1 node --test tests/opencode-applicability.integration.test.cjs` | 8 场景通过，错误环境执行为零，partial 先读全文 | `applicability-final-v060.json`、同名 `.log` |
 | 已发布旧版托管安装升级 | `MEMOCAP_V050_UPGRADE_E2E=1 node --test tests/setup-v050-upgrade.integration.test.cjs` | 官方 v0.5.0 npm 包及 native binary 升级到当前 v0.6.0 包；数据、历史、非托管配置保留，重复同版本更新幂等 | `managed-upgrade-final-v060-r4.json`、同名 `.log` |
 
-跨仓连续案例并非预先通过 CLI 填入记忆：先在项目 A 完成真实文档读取，自动捕获并独立核对新 ID；再创建独立项目 B，用 `Where can I start an alpha release?` 自动召回该 ID，经真实 `memocap_read` 读到完整正文及 beta 禁令。A 的内容未变，B 没有新增测试记忆或额外写入。
+退役前的自动捕获测试曾覆盖跨仓连续场景：先在项目 A 完成真实文档读取，自动捕获并独立核对新 ID；再创建独立项目 B，用 `Where can I start an alpha release?` 自动召回该 ID，经真实 `memocap_read` 读到完整正文及 beta 禁令。A 的内容未变，B 没有新增测试记忆或额外写入。
 
 捕获场景还覆盖真实 permission denial、写入前取消、重复 idle、写入已开始后的独立读回、未知结果不重试、正文或标签读回不符、秘密筛除、无可存内容和同一知识跨请求去重。适用性案例验证当前权威来源先于 mock 操作，且 alpha 的精确权限拒绝仍阻止执行。
 

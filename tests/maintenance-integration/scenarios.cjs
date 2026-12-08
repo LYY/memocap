@@ -24,7 +24,7 @@ function usedTask(host, options = {}) {
       const data = userPacket(provider);
       assert.equal(data.stage, 'commit');
       return { operation: 'apply', proposal_id: data.proposal_id };
-    } }])])]), { text: '{"candidates":[]}' });
+    } }])])]));
 }
 const review = (host, parent) => host.control.wait((event) => event.phase === 'maintenance.review' && event.parentID === parent.id);
 const spawns = (host) => host.control.events.filter((event) => event.phase === 'native.spawn' && event.args.includes('maintain'));

@@ -26,10 +26,9 @@ async function adoptedFirst(host, parent) {
     { tool: 'memocap_maintain', get args() { return { operation: 'use',
       ...control.events.findLast((event) => event.phase === 'tool.result' && event.name === 'memocap_read').result.maintenance_read,
       statements: ['route is /v1'] }; } }, { text: 'Observed alpha route; verification pending.' },
-    { text: '{"decision":null}' }, { text: '{"candidates":[]}' });
+    { text: '{"decision":null}' });
   await host.prompt(parent, 'Check the local alpha route using the adopted record; keep its unique timeout 7.');
   await control.wait((event) => event.phase === 'maintenance.review' && event.parentID === parent.id);
-  await host.captureDone(parent);
 }
 for (const relation of ['same_task', 'unknown', 'new_task', 'environment_changed']) {
   scenario(`multiturn-${relation}`, {}, async (host, evidence) => {
@@ -50,8 +49,7 @@ for (const relation of ['same_task', 'unknown', 'new_task', 'environment_changed
       } : { status: 'unknown' } });
     } }, ...(relation === 'same_task' ? [{ get text() { const packet = userPacket(host.provider);
       return JSON.stringify({ ...packet.binding, status: 'supported', continuity: 'supported' }); } },
-    { tool: 'memocap_maintain', get args() { return { operation: 'apply', proposal_id: userPacket(host.provider).proposal_id }; } }] : []),
-    { text: '{"candidates":[]}' });
+    { tool: 'memocap_maintain', get args() { return { operation: 'apply', proposal_id: userPacket(host.provider).proposal_id }; } }] : []));
     await host.prompt(parent, relation === 'environment_changed' ? 'Switch to beta and check another environment.' :
       relation === 'new_task' ? 'New task: check a different object.' : `Continue the same local alpha route check. ${revised}`);
     evidence.result = await host.control.wait((event) => event.phase === 'maintenance.review' && event.parentID === parent.id && event.user_id !==
@@ -102,8 +100,7 @@ scenario('replacement-after-failed-access', {}, async (host, evidence) => {
     { get text() { const packet = userPacket(provider);
       assert.ok(packet.evidence.some((entry) => entry.outcome === 'missing'));
       return JSON.stringify({ ...packet.binding, status: 'supported' }); } },
-    { tool: 'memocap_maintain', get args() { return { operation: 'apply', proposal_id: userPacket(provider).proposal_id }; } },
-    { text: '{"candidates":[]}' });
+    { tool: 'memocap_maintain', get args() { return { operation: 'apply', proposal_id: userPacket(provider).proposal_id }; } });
   await host.prompt(parent, 'Read the unavailable old source, then the independently authorized complete replacement authority for this local route.');
   evidence.result = await control.wait((event) => event.phase === 'maintenance.review' && event.parentID === parent.id);
   assert.equal(evidence.result.status, 'committed');
@@ -131,8 +128,7 @@ scenario('multiturn-current-only', { permission: (pattern) => ({ [pattern.replac
       assert.equal(packet.evidence.length, 1);
       assert.equal(packet.continuity, undefined);
       return JSON.stringify({ ...packet.binding, status: 'supported' }); } },
-    { tool: 'memocap_maintain', get args() { return { operation: 'apply', proposal_id: userPacket(provider).proposal_id }; } },
-    { text: '{"candidates":[]}' });
+    { tool: 'memocap_maintain', get args() { return { operation: 'apply', proposal_id: userPacket(provider).proposal_id }; } });
   await host.prompt(parent, `New task, beta environment. Independently update only the newly adopted beta record. ${beta}`);
   const earlier = control.events.find((event) => event.phase === 'maintenance.review' && event.parentID === parent.id);
   evidence.result = await control.wait((event) => event.phase === 'maintenance.review' && event.parentID === parent.id && event.user_id !== earlier.user_id);
@@ -149,7 +145,7 @@ scenario('multiturn-origin-switch', {}, async (host, evidence) => {
   const directory = path.join(host.root, 'other-project');
   fs.mkdirSync(directory);
   host.provider.responses.push({ tool: 'memocap_scope', args: { paths: [directory] } },
-    { text: 'Switched repository context.' }, { text: '{"candidates":[]}' });
+    { text: 'Switched repository context.' });
   await host.prompt(parent, 'Switch to the other local repository context for a new task.');
   const earlier = host.control.events.find((event) => event.phase === 'maintenance.review' && event.parentID === parent.id);
   evidence.result = await host.control.wait((event) => event.phase === 'maintenance.review' && event.parentID === parent.id && event.user_id !== earlier.user_id);

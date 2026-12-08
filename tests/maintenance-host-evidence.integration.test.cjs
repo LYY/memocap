@@ -33,7 +33,6 @@ scenario('unrelated-source-edit', {}, async (host, evidence) => {
   assert.equal(evidence.result.status, 'keep');
   assert.deepEqual(content(host), before);
   assert.equal(spawns(host).length, 0);
-  await host.captureDone(parent);
 });
 scenario('source-missing', {}, async (host, evidence) => {
   const parent = await host.parent();
@@ -44,7 +43,6 @@ scenario('source-missing', {}, async (host, evidence) => {
   assert.equal(evidence.result.model_calls, 0);
   assert.equal(spawns(host).length, 0);
   assert.equal(content(host).organized_at, null);
-  await host.captureDone(parent);
 });
 scenario('full-native-input', { agentPrompt: 'Large isolated agent instruction. '.repeat(2400) }, async (host, evidence) => {
   const parent = await host.parent();
@@ -55,7 +53,6 @@ scenario('full-native-input', { agentPrompt: 'Large isolated agent instruction. 
   assert.equal(host.provider.requests.length, 3);
   assert.equal(spawns(host).length, 0);
   assert.ok(host.control.events.some((event) => event.phase === 'input.blocked' && event.code === 'input_budget'));
-  await host.captureDone(parent);
 });
 scenario('native-merge', { permission: (pattern) => ({ [pattern.replace('op:update/id:1', 'op:merge/id:*')]: 'allow' }) }, async (host, evidence) => {
   host.cli(['remember', '--universal', '--force', '--', 'For local fixture, retries are 2.']);
@@ -78,7 +75,6 @@ scenario('native-merge', { permission: (pattern) => ({ [pattern.replace('op:upda
   assert.equal(evidence.activity.events[0].detail.metadata.action, 'maintain_merge');
   const ask = host.control.events.find((event) => event.phase === 'ask' && event.request.permission === 'memocap_maintain');
   assert.equal(ask.request.patterns.length, 2);
-  await host.captureDone(parent);
 });
 scenario('native-delete', { permission: (pattern) => ({ [pattern.replace('op:update', 'op:delete')]: 'allow' }) }, async (host, evidence) => {
   const parent = await host.parent();
@@ -91,7 +87,6 @@ scenario('native-delete', { permission: (pattern) => ({ [pattern.replace('op:upd
   assert.equal(spawns(host).length, 1);
   evidence.activity = host.cli(['activity', 'list', '--writes', '--operation', evidence.result.operation_id]);
   assert.equal(evidence.activity.events[0].detail.metadata.action, 'maintain_delete');
-  await host.captureDone(parent);
 });
 for (const name of ['cross-environment-merge', 'unique-information-merge']) {
   scenario(name, { permission: (pattern) => ({ [pattern.replace('op:update/id:1', 'op:merge/id:*')]: 'allow' }) }, async (host, evidence) => {
@@ -110,7 +105,6 @@ for (const name of ['cross-environment-merge', 'unique-information-merge']) {
     assert.equal(evidence.result.reason, 'unsupported');
     assert.equal(spawns(host).length, 0);
     assert.equal(content(host).organized_at, null);
-    await host.captureDone(parent);
     if (name === 'cross-environment-merge') {
       evidence.after_records = host.cli(['organize', 'read'], participants).organization.records;
       assert.deepEqual(evidence.after_records, evidence.before_records);
@@ -127,7 +121,7 @@ scenario('receipt-boundary', {}, async (host, evidence) => {
     { tool: 'memocap_maintain', get args() {
       const handle = tools.findLast((event) => event.phase === 'tool.result' && event.name === 'memocap_read').result.maintenance_read;
       return { operation: 'use', ...handle, receipt_id: 'forged-handle', statements: ['route is /v1'] };
-    } }, { text: 'No adopted record.' }, { text: '{"candidates":[]}' });
+    } }, { text: 'No adopted record.' });
   await host.prompt(parent, 'Recall, compare a stale read, obtain a full read, then reject a forged declaration.');
   evidence.result = await review(host, parent);
   assert.equal(evidence.result.status, 'no_candidate');
@@ -138,14 +132,12 @@ scenario('receipt-boundary', {}, async (host, evidence) => {
   assert.equal(reads[0].result.record_changed, true);
   assert.equal(reads[0].result.maintenance_read, undefined);
   assert.ok(reads[1].result.maintenance_read.receipt_id);
-  await host.captureDone(parent);
   const foreign = await host.parent();
   host.provider.responses.push({ tool: 'memocap_maintain', args: { operation: 'use', ...reads[1].result.maintenance_read,
-    statements: ['route is /v1'] } }, { text: 'Cross-parent use rejected.' }, { text: '{"candidates":[]}' });
+    statements: ['route is /v1'] } }, { text: 'Cross-parent use rejected.' });
   await host.prompt(foreign, 'An opaque full-read receipt from a different parent cannot declare use.');
   assert.equal((await review(host, foreign)).model_calls, 0);
   const declaration = tools.findLast((event) => event.phase === 'tool.result' && event.name === 'memocap_maintain');
   assert.equal(declaration.result.status, 'blocked');
   assert.equal(spawns(host).length, 0);
-  await host.captureDone(foreign);
 });

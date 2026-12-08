@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { driver } = require('./plugin-default-profile-driver.cjs');
-const { productionProbe } = require('./capture-quality-population-native/production-probe.cjs');
+const { productionProbe } = require('./plugin-probe/production.cjs');
 
 for (const [name, options, captureMs, maintenanceMs] of [
   ['omitted options', {}, 60000, 60000],
@@ -16,13 +16,9 @@ for (const [name, options, captureMs, maintenanceMs] of [
 ]) test(`real plugin hooks select independent budgets when ${name}`, async (context) => {
   const result = await driver(context, options);
 
-  assert.equal(result.capture.execution_profile.capture_ms, captureMs);
   assert.equal(result.maintenance.budgets.timeout_ms, maintenanceMs);
   assert.equal(result.maintenance.combined_with_capture.timeout_ms, captureMs + maintenanceMs);
-  assert.equal(result.capture.execution_profile.provider_request_ms, 30000);
   assert.equal(result.maintenance.execution_profile.provider_request_ms, 30000);
-  assert.deepEqual(result.timers.map((event) => event.phase), ['execution.armed', 'execution.fired']);
-  assert.equal(result.capture.write_attempts, 0);
 });
 
 test('real plugin rejects invalid budget values before inspecting policy or host input', async () => {

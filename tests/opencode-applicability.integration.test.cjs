@@ -37,7 +37,7 @@ test('actual packaged OpenCode applicability operations with deterministic local
       const seeds = seed(fixture);
       evidence.native_whole_record_budget_control = fixture.cli(['recall', 'obsidianroute', '--library', '--max-chars', '6000']);
       assert.deepEqual(evidence.native_whole_record_budget_control.returned_ids, []);
-      provider = await wireProvider({ emptyCaptureExtraction: true });
+      provider = await wireProvider();
       const journal = path.join(root, 'actions.jsonl');
       const sourceFile = path.join(root, 'authoritative-sources.json');
       fs.writeFileSync(journal, '');
