@@ -57,16 +57,20 @@ test('official OpenCode 1.19.3 loads memocap and sends recalled references to a 
       });
       evidence.command_results = {};
       const command = async (argumentsText) => {
+        const start = provider.requests.length;
         const reply = await host.api(`/session/${session.id}/command`, {
           command: 'memory', arguments: argumentsText, model: 'wire/wire-model',
         });
         assert.equal(reply.info.error, undefined, JSON.stringify(reply.info.error));
-        const request = provider.requests.at(-1);
+        const request = provider.requests.slice(start).findLast((entry) =>
+          typeof entry.body.messages.findLast((message) => message.role === 'user')?.content === 'string');
+        assert.ok(request, `fresh provider request for /memory ${argumentsText}`);
         const receipt = JSON.parse(request.body.messages.findLast((message) => message.role === 'user').content);
         evidence.command_results[argumentsText] = receipt;
         return receipt;
       };
       const status = await command('status');
+      assert.equal((await command('')).status, 'ok');
       assert.deepEqual(status.policy, { mode: 'managed', directory: fixture.managed,
         mainPath: path.join(fixture.managed, 'SKILL.md'), version: fixture.version, digest: fixture.bundled.digest });
       const debugSkill = await fixture.packaged.command(fixture.host, ['debug', 'skill', '--print-logs'], debugOptions);
@@ -142,7 +146,17 @@ test('official OpenCode 1.19.3 loads memocap and sends recalled references to a 
       assert.deepEqual(why.current.returned_ids, [seedID]);
       assert.deepEqual(why.current.targets, evidence.scope_command_result.targets.map((target) => target.repository_id));
       assert.ok(why.events.some((event) => event.detail.phase === 'injection_prepared'));
-      await command('scopes');
+      assert.equal((await command('scopes')).status, 'ok');
+      const recalledByCommand = await command('recall wireseedquartz');
+      assert.deepEqual(recalledByCommand.returned_ids, [seedID]);
+      assert.deepEqual((await command(`list ${seed.placement}`)).returned_ids, [seedID]);
+      assert.deepEqual((await command(`list ${seed.placement} 1`)).returned_ids, []);
+      const rememberText = 'wirehandoffamber: proposed memory from the slash command.';
+      const rememberCommand = await command(`remember ${rememberText}`);
+      assert.equal(rememberCommand.status, 'not_run');
+      assert.equal(rememberCommand.tool, 'memocap_remember');
+      assert.equal(rememberCommand.arguments.content, rememberText);
+      assert.deepEqual((await command(`list ${seed.placement}`)).returned_ids, [seedID]);
       const beforeB = fixture.cli(['list', '--repo', fixture.directories.B]);
       provider.responses.push({ tool: 'memocap_remember', args: {
         repository: fixture.directories.A, content: 'wirewriteamber: explicit A-only saved memory.' } },
