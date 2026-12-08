@@ -149,6 +149,12 @@ test('official OpenCode 1.19.3 loads memocap and sends recalled references to a 
       assert.equal((await command('scopes')).status, 'ok');
       const recalledByCommand = await command('recall wireseedquartz');
       assert.deepEqual(recalledByCommand.returned_ids, [seedID]);
+      assert.deepEqual((await command('recall')).returned_ids, [seedID]);
+      for (const name of ['scope', 'list', 'remember']) {
+        const invalid = await command(name);
+        assert.equal(invalid.error.code, 'invalid_arguments', name);
+        assert.ok(invalid.error.usage.startsWith(`/memory ${name} `), name);
+      }
       assert.deepEqual((await command(`list ${seed.placement}`)).returned_ids, [seedID]);
       assert.deepEqual((await command(`list ${seed.placement} 1`)).returned_ids, []);
       const rememberText = 'wirehandoffamber: proposed memory from the slash command.';
