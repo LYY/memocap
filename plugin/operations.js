@@ -7,6 +7,10 @@ export class InvalidScopePaths extends Error {
   code = "invalid_request";
 }
 
+function sessionTerms(state) {
+  return state.terms?.length ? state.terms : ["memory"];
+}
+
 function localPaths(paths, directory) {
   if (!Array.isArray(paths) || paths.length < 1 || paths.length > 8 ||
       paths.some((entry) => typeof entry !== "string" || !entry.trim() || entry.includes("\0"))) throw new InvalidScopePaths();
@@ -65,7 +69,7 @@ export function createOperations(runtime, rememberHooks = {}) {
     const proposed = context.approvedTargets ? approved(context, state) : await targets(context, args);
     const generation = state.generation;
     const signal = signalFor(state, context);
-    const terms = args.query ? queryTerms(args.query) : state.terms ?? ["memory"];
+    const terms = args.query ? queryTerms(args.query) : sessionTerms(state);
     const discovery = discoveryFor(args, state.discovery);
     state.permissionKey = await runtime.readPermission.authorize({ ...context, agent: state.agent }, { operation: "scope", targets: proposed, discovery });
     if (context.approvedTargets) approved(context, state);
@@ -88,10 +92,10 @@ export function createOperations(runtime, rememberHooks = {}) {
   async function recallWithTerms(args, context, query) {
     const state = await current(context);
     const signal = signalFor(state, context);
-    const terms = query ?? (state.terms?.length ? state.terms : ["memory"]);
+    const terms = query ?? sessionTerms(state);
     const selected = context.approvedTargets ? approved(context, state) : await runtime.selected(state);
     const discovery = discoveryFor(args, state.discovery);
-    state.permissionKey = await runtime.readPermission.authorize({ ...context, agent: state.agent }, { operation: "recall", targets: selected, discovery });
+    state.permissionKey = await runtime.readPermission.authorize(context, { operation: "recall", targets: selected, discovery });
     if (context.approvedTargets) approved(context, state);
     if (signal.aborted) invalidRequest();
     const receipt = await runtime.recall(state, terms, selected, { signal, caller: context, discovery });

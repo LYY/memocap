@@ -1,7 +1,50 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { accessHost } = require('./plugin-access-fixture.cjs');
+const { repoPath, resolvedTarget, user } = require('./plugin-fixture.cjs');
 const host = (config) => accessHost({ config });
+
+async function runCommand(current, args) {
+  const { createCommands } = await import('../plugin/commands.js');
+  const commands = createCommands(current.operations, current.runtime);
+  await commands.config({});
+  const output = { parts: [] };
+  await commands.execute({ command: 'memory', sessionID: 'A', arguments: args }, output);
+  return JSON.parse(output.parts[0].text);
+}
+
+test('slash scope switches targets after a punctuation-only turn', async () => {
+  const current = await host();
+  const message = user('A', 'punctuation', '...');
+  await current.runtime.capture({ sessionID: 'A', agent: 'build' }, { message: message.info, parts: message.parts });
+
+  const receipt = await runCommand(current, `scope "${repoPath('B')}"`);
+
+  assert.equal(receipt.status, 'ok');
+  assert.deepEqual(receipt.targets, [resolvedTarget(repoPath('B'))]);
+  assert.equal(current.calls.find(({ argv }) => argv[0] === 'recall').argv[1], 'memory');
+});
+
+for (const [agent, errorCode] of [['restricted', 'permission_deny'], [undefined, 'permission_unavailable']]) {
+  for (const command of ['recall', 'recall release']) {
+    test(`slash ${command} returns ${errorCode} after the session agent changes`, async () => {
+      const current = await host();
+      const message = user();
+      await current.runtime.capture({ sessionID: 'A', agent: 'build' }, { message: message.info, parts: message.parts });
+      current.session.agent = agent;
+      current.input.client.app.agents = async () => ({ data: [
+        { name: 'build', permission: current.rules },
+        { name: 'restricted', permission: [{ permission: 'memocap_recall', pattern: 'library', action: 'deny' }] },
+      ] });
+
+      const receipt = await runCommand(current, command);
+
+      assert.equal(receipt.status, 'blocked');
+      assert.equal(receipt.error.code, errorCode);
+      assert.equal(current.calls.some(({ argv }) => argv[0] === 'recall'), false);
+    });
+  }
+}
 
 test('automatic true cannot grant library reads when the exact persistent leaf is missing', async () => {
   const current = await host({ permission: { '*': 'allow', memocap_recall: 'allow' } });
