@@ -2,6 +2,8 @@
 
 # memocap
 
+[迭代开发入口](docs/DEVELOPMENT-GUIDE.md) · [本地核心基线](docs/LOCAL-CORE-BASELINE.md) · [个人工程记忆路线](docs/PERSONAL-MEMORY-ROADMAP.md)。这些文档描述设计提案，下文描述当前版本。
+
 memocap 是 OpenCode 的 local-first SQLite 记忆 sidecar。它把显式记忆保存
 到 repository、已挂载 domain 或 universal placement，再从获授权的个人记忆库中
 进行 recall。选定的 repository 提供任务上下文和默认写入来源，不限制人库读取范围。
@@ -152,7 +154,7 @@ Recall/injection 最长保留 30 天、最多 10,000 条；write 元数据最多
 `/memory status`、`/memory recall`、`/memory scope <PATH...>`、`/memory scopes`、
 `/memory list`、`/memory recent`、`/memory why` 可查看会话目标和 recall receipt。
 准备进入模型输入不证明模型理解或采用。权限及显式切换目标规则见
-[runtime skill](skills/memocap/SKILL.md)。
+[runtime skill](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/skills/memocap/SKILL.md)。
 
 ## 从当前会话学习
 
@@ -188,7 +190,7 @@ v0.8.0 退役回合结束后的自动捕获。显式保存可用
 确认的 keep、refine 和同 placement merge 只会在事务成功后标记幸存记录已整理；delete
 会删除记录。被拒绝、失败、有冲突或等待证据的记录保持不变。新记忆和 copy 创建的记录
 均为未整理状态；move 和普通编辑保留原整理状态。`--all` 只扩大检查范围，不触发自动分类。
-完整流程和判断规则见按需加载的[记忆整理指南](skills/memocap/references/memory-organization.md)。
+完整流程和判断规则见按需加载的[记忆整理指南](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/skills/memocap/references/memory-organization.md)。
 
 ## Scope 和 visible stack
 

@@ -77,7 +77,7 @@ repository、domain、universal 是现有记录的来源位置和管理来源，
 
 ## OpenCode 集成门槛
 
-官方 [Plugins 文档](https://opencode.ai/docs/plugins) 描述 `session.idle` 事件及 SDK client。当前 [plugin/recall.js](../plugin/recall.js#L211) 处理的是 `session.deleted` 与 `session.error`，尚无已核实的请求完成后捕获 worker。
+官方 [Plugins 文档](https://opencode.ai/docs/plugins) 描述 `session.idle` 事件及 SDK client。当前 [plugin/recall.js](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/plugin/recall.js#L211) 处理的是 `session.deleted` 与 `session.error`，尚无已核实的请求完成后捕获 worker。
 
 尚未验证的事项包括：完成事件能否稳定区分正常完成与中断、worker 如何避免递归、取消与新输入竞争如何处理、权限 denial 是否按预期传播，以及当前 `@opencode-ai/plugin` 1.19.3 的精确模型调用 API。不得把 `client.session.chat` 写成该版本已确认的接口。
 
@@ -230,12 +230,12 @@ Respire 比较依赖公开文档与 CLI/plugin 可见源码；Core 排序内部�
 - [Respire 对照、合成探针与历史建议](RESPIRE-DESIGN-REVIEW.md)
 - [单数据库与演进决策](adr/0001-single-database-compatible-evolution.md)
 - [当前 schema 生命周期合同](SCHEMA-VERSIONING.md)
-- [查询词提取、引用预算与 partial 现状](../plugin/protocol.js#L56)
-- [OpenCode 自动召回与默认 top 3/6000 字符预算](../plugin/recall.js#L107)
-- [OpenCode 当前事件处理](../plugin/recall.js#L211)
+- [查询词提取、引用预算与 partial 现状](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/plugin/protocol.js#L56)
+- [OpenCode 自动召回与默认 top 3/6000 字符预算](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/plugin/recall.js#L107)
+- [OpenCode 当前事件处理](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/plugin/recall.js#L211)
 - [当前 placement 召回、排序与 topic shadowing](../src/store/visible/recall.rs#L63)
 - [当前 FTS 查询](../src/store/visible/recall.rs#L158) 与 [索引列](../src/store/schema/baseline.rs#L62)
-- [当前 admission、证据与 placement policy](../skills/memocap/references/memory-policy.md#L5)
+- [当前 admission、证据与 placement policy](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/skills/memocap/references/memory-policy.md#L5)
 - [OpenCode 官方 Plugins 文档](https://opencode.ai/docs/plugins)
 - [现有发布工作流的验证与 registry jobs](../.github/workflows/release.yml#L15) 与 [registry trusted publishing job](../.github/workflows/release.yml#L225)
 - [发布版本合同检查器](../scripts/check-release.mjs#L65)
