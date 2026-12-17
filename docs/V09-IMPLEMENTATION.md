@@ -50,7 +50,7 @@ node scripts/compare-cli.mjs "$evidence/cli-08.json" "$evidence/repeat-08.json"
 
 ## B　固定本地 CLI 的兼容边界
 
-同步落实[查询词保护和旧活动展示](design/PRIVACY.md)。回执脱敏的有意差异要单列，不能通过重写 A1 的冻结期望消除差异。合成基线保留非敏感查询词的即时回执。
+同步落实[基础凭据保护](design/PRIVACY.md)和 B05。保留普通业务编号和错误码的查询行为，不引入业务标识分类器。凭据拦截单独测试，不能通过重写 A1 的冻结期望消除差异。
 
 B 只增加覆盖并合并普通命令的分派。`ui`、`serve`、远端 `operation status` 继续走原入口，直到 D。隐藏参数的退出测试随 C 合入，避免旧插件和新 CLI 在中间版本失配。
 

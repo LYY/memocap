@@ -27,7 +27,9 @@
 - 接续时用名称和别名调用 `recall --match any`，再读全文。歧义时列出任务及仓库供选择。缺少 CLI、库不可读或被拒绝时明确返回失败，不能静默转存到宿主。
 - 验收时在 `benefits` 保存 A，从 `console` 主仓和两个工作树分别开全新 omo 会话，只给别名。核对随机标记、下一步、ID 和来源。记录实际调用与回执，单独统计文件搜索命中。再用明确归属验证 E 被排除。失败时保留脱敏复现步骤。
 
-### 10B　只读 Workbench，可与 10A 并行
+### 10B　Workbench 浏览与活动清理，可与 10A 并行
+
+先实现只读浏览。另按[隐私边界](design/PRIVACY.md)实现明确确认的活动清理，覆盖 W02。该操作只涉及活动记录。记忆编辑留到 11B。
 
 - 新增 `memocap web`，默认仅回环地址、随机可用端口、前台进程、退出即停。限制 Host 和 Origin，使用短期会话认证，静态资产打包在本地。禁止把记忆正文当作可执行 HTML。拒绝未授权和跨站请求。
 - 页面按 `GET /api/placements`、`GET /api/memories?placement=…&limit=…&offset=…`、`GET /api/memories/{id}?placement=…` 和 `GET /api/activity/{operation_id}` 加载。列表按更新时间和 ID 稳定排序，含归属、标题或正文摘要和更新时间。详情显示全文、来源、可用历史。未知字段显示未知。

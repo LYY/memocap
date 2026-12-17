@@ -1,6 +1,8 @@
 # 本地 Workbench 的操作与验收
 
-接口路径与输入见[任务 10B、10C 和 11A](../ITERATION-BACKLOG.md)。0.10 先只读浏览既有库。后续编辑经[统一写入路径](CAPTURE-AND-STORAGE.md)提交。
+接口路径与输入见[任务 10B、10C 和 11A](../ITERATION-BACKLOG.md)。0.10 浏览保持只读，另提供手工清理活动的入口。后续记忆编辑经[统一写入路径](CAPTURE-AND-STORAGE.md)提交。
+
+Activity 可按时间范围预览清理数量和统计影响。确认时重新核对预览，范围内记录有变化则刷新预览。清理后展示实际剩余数量，标明明细覆盖缺口。详见[隐私边界](PRIVACY.md)。
 
 ## 使用顺序
 
