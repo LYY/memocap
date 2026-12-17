@@ -15,7 +15,7 @@ Schema `2.3` retains nullable `memories.organized_at` with default `NULL`, intro
 value means the record is pending organization. A non-null value records a
 successful organization action. New records and copies start with `NULL`; moves
 and ordinary content edits preserve the existing value. The organization
-workflow is described in the [runtime guide](../skills/memocap/references/memory-organization.md).
+workflow is described in the [runtime guide](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/skills/memocap/references/memory-organization.md).
 Schema validation requires the column with its nullable `TEXT` shape and
 `NULL` default. A missing or incompatible column is rejected; it is never
 synthesized during inspection or treated as an implicit `NULL` field.

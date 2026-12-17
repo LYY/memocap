@@ -7,7 +7,7 @@
 
 ## A　先保存可比较的证据
 
-在仓库根目录执行。需要 Git、Rust stable、Node 24 及 0.8 的开发依赖。保留临时目录路径供后续步骤使用。
+在未裁剪的 0.8.0 源码根目录执行。需要 Git、Rust stable、Node 24 及 0.8 的开发依赖。临时目录只供本次 A 和 A1 使用。中断后可从 `ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf` 的独立 checkout 重建旧程序，再在含 A1 脚本的分支上指定该程序。后续验收直接从 Git 获取预期结果。
 
 ```sh
 set -eu
@@ -46,7 +46,11 @@ node scripts/compare-cli.mjs "$evidence/cli-08.json" "$evidence/repeat-08.json"
 
 把脱敏、去路径的预期 case 字段和生成依据提交到 `tests/retrieval-evaluation/cli-08.expected.json`，让干净 CI 无需下载旧程序。原评分器、语料和冻结文件保持原样，历史插件运行器及其协议测试随旧插件退役，旧报告注明复现提交。
 
+预期文件与报告共用 `fixtureFreeze` 和 `cases` 结构，包含 `formatVersion`、`split`、`budget`、`queryMode` 及生成用的 `sourceCommit`、`binarySha256`、`packageVersion`。比较器拒绝不同格式、语料、切分、预算、查询模式、重复或缺失的 case ID。跨版本允许生成信息不同。预期文件只保留逻辑 ID，排除时间、路径与随机操作 ID。A1 的 CI 从干净 checkout 跑 E 步，移走本地 A 的产物仍须通过。重新生成只能用旧提交和已复核脚本，记录原因、变动用例与差异，不能用待测输出覆盖预期。
+
 ## B　固定本地 CLI 的兼容边界
+
+同步落实[查询词保护和旧活动展示](design/PRIVACY.md)。回执脱敏的有意差异要单列，不能通过重写 A1 的冻结期望消除差异。合成基线保留非敏感查询词的即时回执。
 
 B 只增加覆盖并合并普通命令的分派。`ui`、`serve`、远端 `operation status` 继续走原入口，直到 D。隐藏参数的退出测试随 C 合入，避免旧插件和新 CLI 在中间版本失配。
 
@@ -84,6 +88,18 @@ B 只增加覆盖并合并普通命令的分派。`ui`、`serve`、远端 `opera
 
 ## D　去掉菜单并安全退出远端服务
 
+按[文件处置矩阵](V09-CUT-MATRIX.md)核对候选路径和测试迁移。远端退出分为源码裁剪与实际数据切换。可以在隔离测试库开发移除补丁，实际切换按下表记录证据。
+
+| 顺序 | 只读检查 | 通过条件 |
+|---|---|---|
+| D1 | 在原来启动 CLI 的环境运行 `command -v memocap` 和 `memocap --version`。另查旧启动脚本、宿主配置、服务和容器挂载中是否配置地址。记录版本、配置来源和是否设置，不记录凭据或完整 URL | 区分已安装命令、包管理器 shim 与本次构建。保留旧程序和原始配置副本 |
+| D2 | 依次检查 `MEMOCAP_ADDR`、`MEMOCAP_URL`、`MEMOCAP_ADDRESS` 的首个非空值。无地址时，`MEMOCAP_DB` 优先，其次 `MEMOCAP_DATA_DIR`，最后为 `MEMOCAP_HOME` 或用户主目录下的 `.memocap/memocap.db` | 已知哪些入口选本地、哪些入口选远端。存在地址但缺 token 时报告配置不完整 |
+| D3 | 对本地库在无远端地址的隔离环境运行旧版 `status --read-only --json`。对明确授权的原远端按旧配置运行相同检查，核对 `backend` 和库状态。只读检查已有 `activity list --writes`、保存的操作回执和未完成的恢复句柄 | 历史 remote 记录只能证明过去使用过。活动有保留上限，空记录不能排除未完成操作 |
+| D4 | 有未决远端 copy/move 时，使用原配置及旧版 `operation status --recovery <handle>` 核对结果，逐项对照来源与目标记录。保管句柄时避免进入日志 | 记录已提交、未找到或未知。未找到时先核对实际归属和目标库，结果不明时禁止重放 |
+| D5 | 停止旧写入方，在权威库所在端做 WAL 感知备份，独立路径恢复并按 F 步对比。只有服务端能直接访问远端数据库 | 无在用远端且无未决操作，或已将权威数据验证迁至本地，才切换个人安装。双库冲突、远端失联或恢复失败时保留旧访问路径和备份，继续其他隔离测试 |
+
+记录检查日期、旧版本、入口类别、本地或远端、未决数、恢复结果、切换结论。端点、凭据、记录内容和个人路径只在用户环境处理。以下 D-remote 的完成状态以这份记录为准。
+
 [ADR-0002](adr/0002-personal-engineering-memory.md) 已确认移除远端功能。以下检查决定何时能安全切换。0.9 保持原 placement 和默认全库检索，不增加 Workspace、身份迁移或强制分组。
 
 1. 移除 `src/tui.rs`、`src/tui/` 和 `Ui` 路由，撤下 `ratatui`、`crossterm`。`status`、`scope list --all` 和精确 `list` 仍须覆盖以前能浏览的库存。
@@ -115,15 +131,19 @@ test ! -e "$MEMOCAP_DB"
 CHECK
 ```
 
-依次应看到未初始化、插入成功、B 全库命中 A 的同一 ID、仅 universal 为空、库存含 A、写入活动可查。用 `tests/library_recall.rs` 和 `tests/exact_read.rs` 固化这些断言。再执行以下检查，`evidence` 使用 A 步保存的路径。
+依次应看到未初始化、插入成功、B 全库命中 A 的同一 ID、仅 universal 为空、库存含 A、写入活动可查。用 `tests/library_recall.rs` 和 `tests/exact_read.rs` 固化这些断言。A1 完成后，在任意干净 checkout 的根目录执行以下检查。
 
 ```sh
+set -eu
+evidence="$(mktemp -d)"
+echo "$evidence"
+cargo build --locked --bin memocap
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 node --test tests/retrieval-evaluation/scoring.test.mjs tests/retrieval-evaluation/cli.test.mjs
 node scripts/evaluate-cli.mjs --binary target/debug/memocap --split tuning --output "$evidence/cli-09.json"
-node scripts/compare-cli.mjs "$evidence/cli-08.json" "$evidence/cli-09.json"
+node scripts/compare-cli.mjs tests/retrieval-evaluation/cli-08.expected.json "$evidence/cli-09.json"
 cargo build --release --locked --bin memocap
 ```
 

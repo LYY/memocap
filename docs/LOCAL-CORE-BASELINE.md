@@ -10,7 +10,7 @@
 
 | 范围 | 决策 | 依据与退出条件 |
 |---|---|---|
-| OpenCode 和插件 | 移除 `plugin/`、宿主注册、插件配置写入、权限适配、安装时注册的命令和旧运行时 Skill 分发 | 当前 [npm 清单](../package.json) 同时公开插件和 CLI。先提取确认式学习、精确读回、截断提示及权限边界的行为用例，再移除宿主夹具。新版本不再修改旧宿主的配置。 |
+| OpenCode 和插件 | 移除 `plugin/`、宿主注册、插件配置写入、权限适配、安装时注册的命令和旧运行时 Skill 分发 | [0.8 npm 清单](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/package.json) 同时公开插件和 CLI。先提取确认式学习、精确读回、截断提示及权限边界的行为用例，再移除宿主夹具。新版本不再修改旧宿主的配置。 |
 | Windows | 移除 PowerShell 安装、专用策略、`.exe` 目标、Windows CI、发布资产及校验清单对应项 | 同步检查[构建发布矩阵](../.github/workflows/release.yml)、安装文档、校验脚本和打包测试。保留通用路径处理、Unicode 和带空格路径测试。 |
 | npm 与安装器 | 停止新版本 npm 分发，改用 GitHub Releases 原生二进制及校验和，保留源码构建 | 先验证全新安装、原地更新、PATH 解析、旧 launcher 抢占及版本读回。再退役 setup、JS launcher、包清单和专用 registry job。历史版本、npm 信任配置和已安装文件单独管理。评测仍可使用开发期 Node。 |
 | 远端服务 | 核对数据后整组移除 `serve`、HTTP 客户端、远端恢复句柄、容器部署及相关测试环境 | [目标选择](../src/config.rs) 和 [CLI](../src/main.rs) 同时涉及本地与远端。先核对数据位置和未决操作，见下文。日后本地网页按需启动。 |
@@ -34,7 +34,7 @@
 
 ### A. 先固定检索和数据基线
 
-- [旧报告](RETRIEVAL-BASELINE.md)测量的是 0.5.0。[现有 runner](../scripts/evaluate-retrieval.mjs) 默认引用插件协议。先用 0.8.0 固定合成语料、查询、相关 ID、过滤条件和预算，分别记录原插件流程及纯 CLI 排名。后者只需相同的 CLI 输入、回执和评分器，能脱离插件运行。
+- [旧报告](RETRIEVAL-BASELINE.md)测量的是 0.5.0。[0.8 runner](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/scripts/evaluate-retrieval.mjs) 默认引用插件协议。先用 0.8.0 固定合成语料、查询、相关 ID、过滤条件和预算，分别记录原插件流程及纯 CLI 排名。后者只需相同的 CLI 输入、回执和评分器，能脱离插件运行。
 - 保持调参集与留出集分离。记录二进制哈希、commit、参数、语料版本、预期及实际 ID、顺序和截断。0.9 与 0.8 的 CLI 输出逐例比较，忽略时间及随机操作 ID。结果差异逐条解释，避免把失去插件预处理伪装成排序改进。
 - 确认当前 CLI 版本、配置目标及数据路径。只读检查使用 `status --read-only --json`。普通 `list` 可能初始化或升级库。停止旧写入方，做 WAL 感知备份并在独立路径恢复，验证副本后才切换。
 

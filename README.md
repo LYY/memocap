@@ -190,7 +190,7 @@ The plugin exposes `memocap_recall`, `memocap_read`, `memocap_remember`,
 `memocap_scope`, and `memocap_organize` tools. `/memory status`, `/memory recall`, `/memory scope <PATH...>`,
 `/memory scopes`, `/memory list`, `/memory recent`, and `/memory why` make the
 session's target and recall receipt inspectable. Prepared input is not proof of
-model understanding or adoption. See the [runtime skill](skills/memocap/SKILL.md)
+model understanding or adoption. See the [runtime skill](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/skills/memocap/SKILL.md)
 for permission and explicit target-switching policy.
 
 `memocap_scope` accepts either `paths` or `repository_ids`, with host permission
@@ -247,7 +247,7 @@ after the confirmed transaction commits. Delete removes the record. Declined,
 failed, conflicted, or evidence-pending records remain unchanged. New memories
 and copies start unorganized; moves and ordinary edits preserve organization
 state. `--all` only widens the review set. The full workflow and decision rules
-are in the on-demand [memory organization guide](skills/memocap/references/memory-organization.md).
+are in the on-demand [memory organization guide](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/skills/memocap/references/memory-organization.md).
 
 ## Scope and visible stack
 

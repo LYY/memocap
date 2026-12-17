@@ -4,6 +4,17 @@
 
 ## 选择任务
 
+每轮先选取[跨版本验收矩阵](ACCEPTANCE-MATRIX.md)中对应版本及以前的用例。新增文档是实施规格，实际结果由实现 PR 记录。
+
+| 阶段 | 详细契约 |
+|---|---|
+| 0.9 | [文件处置和测试迁移](V09-CUT-MATRIX.md)、[隐私边界](design/PRIVACY.md) |
+| 0.10 | [宿主接入](design/HOST-INTEGRATION.md)、[统计事件](design/ANALYTICS-EVENTS.md) |
+| 0.11 | [记忆准入](design/MEMORY-ADMISSION.md)、[数据变更与恢复](design/DATA-INVARIANTS.md) |
+| 0.12 | [召回与评测](design/RETRIEVAL-AND-EVALUATION.md)、[用例 R01 至 R06](ACCEPTANCE-MATRIX.md) |
+
+### 任务入口
+
 | 目标 | 从哪里开始 | 何时需要额外资料 |
 |---|---|---|
 | 更换宿主、迁移与跨项目复用 | [宿主独立性和适用范围](design/PORTABILITY-AND-SCOPE.md) | 实际导入时索取用户指定的来源目录，测试使用合成库 |
