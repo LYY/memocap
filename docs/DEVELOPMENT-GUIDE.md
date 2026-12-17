@@ -1,11 +1,12 @@
 # 从新会话开始开发 Memocap
 
-本文是迭代入口。设计以个人单机开发、跨仓联调、测试和排障为主。新会话可以直接使用项目资料。下列版本是提案，实际完成状态由已合入代码、测试和发布记录确认。
+本文是迭代入口。先读 [ADR-0002 已确认的八项决策](adr/0002-personal-engineering-memory.md)。版本划分和接口仍是实施建议，完成状态由已合入代码、测试和发布记录确认。
 
 ## 选择任务
 
 | 目标 | 从哪里开始 | 何时需要额外资料 |
 |---|---|---|
+| 更换宿主、迁移与跨项目复用 | [宿主独立性和适用范围](design/PORTABILITY-AND-SCOPE.md) | 实际导入时索取用户指定的来源目录，测试使用合成库 |
 | 0.9 裁剪 | [裁剪决策](LOCAL-CORE-BASELINE.md) 和 [执行手册 A 至 F](V09-IMPLEMENTATION.md) | 切换前核对实际数据位置和远端使用情况 |
 | 0.10 重新接入 | [10A 至 10C](ITERATION-BACKLOG.md) 和[逐版计划](releases/IMPLEMENTATION.md) | 宿主版本和实际可用的 Skill 入口 |
 | 0.11 主动记忆 | [11A 至 11C](ITERATION-BACKLOG.md) 和[采集状态机](design/CAPTURE-AND-STORAGE.md) | 上一版真实 DDL、宿主事件可用性 |

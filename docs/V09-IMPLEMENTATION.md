@@ -82,7 +82,9 @@ B 只增加覆盖并合并普通命令的分派。`ui`、`serve`、远端 `opera
 
 逐项检查 `git ls-files` 清单。仓库内个人 `.opencode` 目录不在清理范围。同步更新 `AGENTS.md` 的宿主与发布约束、双语 README、安装和信任说明。更换分发方式不触发任何发布、撤包或凭据修改。
 
-## D　去掉菜单并决定远端切换
+## D　去掉菜单并安全退出远端服务
+
+[ADR-0002](adr/0002-personal-engineering-memory.md) 已确认移除远端功能。以下检查决定何时能安全切换。0.9 保持原 placement 和默认全库检索，不增加 Workspace、身份迁移或强制分组。
 
 1. 移除 `src/tui.rs`、`src/tui/` 和 `Ui` 路由，撤下 `ratatui`、`crossterm`。`status`、`scope list --all` 和精确 `list` 仍须覆盖以前能浏览的库存。
 2. 单独确认当前有效目标、是否有远端权威副本及未决 copy/move。**无法确认时保留整个远端功能组，标记 D-remote 未完成。** A、B、C、菜单及本地测试均可独立开展。禁止因当前 shell 没有地址变量就推断远端为空。
