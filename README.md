@@ -2,6 +2,8 @@
 
 # memocap
 
+Proposals in Chinese: [Local core baseline](docs/LOCAL-CORE-BASELINE.md) · [Personal memory roadmap](docs/PERSONAL-MEMORY-ROADMAP.md). The guide below covers the current version.
+
 memocap is a local-first SQLite memory sidecar for OpenCode. It stores explicit
 memories in repository, attached-domain, or universal placements, then recalls
 them across the authorized personal library. A selected repository provides task

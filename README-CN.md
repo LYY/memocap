@@ -2,6 +2,8 @@
 
 # memocap
 
+设计提案：[本地核心基线](docs/LOCAL-CORE-BASELINE.md) · [个人工程记忆路线](docs/PERSONAL-MEMORY-ROADMAP.md)。下文描述当前版本。
+
 memocap 是 OpenCode 的 local-first SQLite 记忆 sidecar。它把显式记忆保存
 到 repository、已挂载 domain 或 universal placement，再从获授权的个人记忆库中
 进行 recall。选定的 repository 提供任务上下文和默认写入来源，不限制人库读取范围。
