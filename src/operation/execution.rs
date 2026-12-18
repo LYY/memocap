@@ -1,4 +1,4 @@
-use super::{history, reads, recovery, repository, writes, Command, Request};
+use super::{history, reads, repository, writes, Command, Request};
 use crate::{
     activity,
     receipt::{Receipt, Status},
@@ -28,7 +28,10 @@ pub fn execute(database: &Path, request: &Request, backend: activity::ActivityBa
         }
     }
     if let Err(error) = execute_inner(database, request, &mut receipt) {
-        receipt.fail("operation_failed", error.to_string());
+        receipt.fail(
+            "operation_failed",
+            crate::credentials::mask(&error.to_string()),
+        );
         if error.downcast_ref::<store::SimilarMemories>().is_some() {
             receipt.status = Status::Rejected;
         }
@@ -69,9 +72,6 @@ fn execute_inner(database: &Path, request: &Request, receipt: &mut Receipt) -> R
         | Command::ActivityShow { .. }
         | Command::ActivityRecord { .. }
         | Command::ActivityPrepare => return history::execute(database, request, receipt),
-        Command::OperationStatus { recovery } => {
-            return recovery::inspect(database, recovery, receipt)
-        }
         _ => {}
     }
     let mut connection = store::open(database)?;
@@ -91,8 +91,7 @@ fn execute_inner(database: &Path, request: &Request, receipt: &mut Receipt) -> R
         | Command::ActivityList { .. }
         | Command::ActivityShow { .. }
         | Command::ActivityRecord { .. }
-        | Command::ActivityPrepare
-        | Command::OperationStatus { .. } => unreachable!(),
+        | Command::ActivityPrepare => unreachable!(),
     };
     receipt.finish(start);
     if detail.is_some()

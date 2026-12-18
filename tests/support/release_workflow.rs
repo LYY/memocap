@@ -2,8 +2,8 @@ pub const RELEASE_WORKFLOW: &str = include_str!("../../.github/workflows/release
 
 #[path = "release_assets_workflow.rs"]
 mod release_assets_workflow;
-#[path = "release_registry_workflow.rs"]
-mod release_registry_workflow;
+#[path = "release_builds_workflow.rs"]
+mod release_builds_workflow;
 
 pub fn normalized_workflow(workflow: &str) -> String {
     workflow.replace("\r\n", "\n")
@@ -19,13 +19,6 @@ fn job<'a>(workflow: &'a str, name: &str) -> &'a str {
         (next.starts_with("  ") && !next.starts_with("   ")).then_some(index)
     });
     &remainder[..end.unwrap_or(remainder.len())]
-}
-fn step<'a>(section: &'a str, name: &str) -> &'a str {
-    let marker = format!("      - name: {name}\n");
-    let (_, remainder) = section
-        .split_once(&marker)
-        .unwrap_or_else(|| panic!("missing step {name}"));
-    &remainder[..remainder.find("\n      - ").unwrap_or(remainder.len())]
 }
 
 fn permissions(section: &str, indent: usize) -> Vec<(&str, &str)> {
@@ -100,7 +93,9 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
         "expected_workflow_ref=\"$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag\"",
         "[ \"$workflow_identity\" = \"$tag_workflow\" ]",
         "[ \"$GITHUB_WORKFLOW_REF\" = \"$expected_workflow_ref\" ]",
-        "Set-Content -NoNewline -Encoding ascii",
+        "version: ${{ steps.release.outputs.version }}",
+        "printf 'version=%s\\n' \"${tag#v}\" >> \"$GITHUB_OUTPUT\"",
+        "RELEASE_TAG: ${{ steps.release.outputs.tag }}",
         "scripts/check-release.mjs",
     ] {
         require(workflow, required)?;
@@ -109,22 +104,34 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
     let validate = workflow.find("  validate:\n").ok_or("missing validate")?;
     let binaries = workflow.find("  binaries:\n").ok_or("missing binaries")?;
     let release = workflow.find("  release:\n").ok_or("missing release")?;
-    let registry = workflow.find("  registry:\n").ok_or("missing registry")?;
-    if !(validate < binaries && binaries < release && release < registry) {
+    if !(validate < binaries && binaries < release) {
         return Err("jobs out of order".to_owned());
     }
     require(job(workflow, "binaries"), "needs: validate")?;
     require(job(workflow, "release"), "needs: [validate, binaries]")?;
-    require(job(workflow, "registry"), "needs: [validate, release]")?;
-    require(job(workflow, "registry"), "environment: npm-release")?;
+    for absent in [
+        "  registry:\n",
+        "npm ",
+        "npm-release",
+        "setup-node",
+        "id-token",
+        "windows",
+    ] {
+        if workflow
+            .to_ascii_lowercase()
+            .contains(&absent.to_ascii_lowercase())
+        {
+            return Err(format!(
+                "release workflow may not retain npm, registry, or Windows publication: {absent}"
+            ));
+        }
+    }
 
     if permissions(workflow, 0) != vec![("contents", "read"), ("actions", "read")]
         || permissions(job(workflow, "validate"), 4)
             != vec![("contents", "read"), ("actions", "read")]
         || permissions(job(workflow, "binaries"), 4) != vec![("contents", "read")]
         || permissions(job(workflow, "release"), 4) != vec![("contents", "write")]
-        || permissions(job(workflow, "registry"), 4)
-            != vec![("contents", "read"), ("id-token", "write")]
         || workflow.matches("contents: write").count() != 1
         || workflow.matches("gh release ").count()
             != job(workflow, "release").matches("gh release ").count()
@@ -132,8 +139,8 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
         return Err("permissions are not least privilege".to_owned());
     }
 
+    release_builds_workflow::validate(job(workflow, "binaries"))?;
     release_assets_workflow::validate(job(workflow, "release"))?;
-    release_registry_workflow::validate(workflow, job(workflow, "registry"))?;
 
     for reference in workflow
         .lines()
@@ -142,7 +149,6 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
         if !matches!(
             reference,
             "actions/checkout@v7"
-                | "actions/setup-node@v7"
                 | "actions/upload-artifact@v7"
                 | "actions/download-artifact@v8"
                 | "dtolnay/rust-toolchain@stable"

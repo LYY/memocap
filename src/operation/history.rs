@@ -57,6 +57,12 @@ pub(super) fn event(
     })
 }
 
+fn display_record(stored: activity::StoredActivity) -> crate::receipt::ActivityRecord {
+    let mut record: crate::receipt::ActivityRecord = stored.into();
+    crate::credentials::redact_event(&mut record.event);
+    record
+}
+
 pub(super) fn execute(database: &Path, request: &Request, receipt: &mut Receipt) -> Result<()> {
     match &request.command {
         Command::ActivityPrepare => {
@@ -112,7 +118,7 @@ pub(super) fn execute(database: &Path, request: &Request, receipt: &mut Receipt)
                         operation_id: filter_operation.as_ref(),
                     })?
                     .into_iter()
-                    .map(Into::into)
+                    .map(display_record)
                     .collect(),
             );
         }
@@ -127,7 +133,7 @@ pub(super) fn execute(database: &Path, request: &Request, receipt: &mut Receipt)
                 }
                 .into(),
             );
-            receipt.events = Some(events.into_iter().map(Into::into).collect());
+            receipt.events = Some(events.into_iter().map(display_record).collect());
         }
         _ => unreachable!(),
     }

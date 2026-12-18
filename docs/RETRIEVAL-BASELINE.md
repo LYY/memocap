@@ -8,7 +8,7 @@ The runner imports the selected plugin protocol's real `queryTerms` and `referen
 
 ## Reproduce
 
-From the worktree root, explicitly select an immutable 0.5.0 binary and protocol from the baseline revision. The paths below identify that separately preserved checkout or archive; rebuilding the current product does not preserve the baseline binary automatically.
+Run these commands from the root of a checkout of `5aff256c4ce67252099e21dd635824f8f675cb68`, which contains the historical evaluator and fixtures. Select the immutable 0.5.0 binary and protocol from the baseline revision using the archive paths below.
 
 ```sh
 node --test tests/retrieval-evaluation/scoring.test.mjs

@@ -21,6 +21,7 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,8 +53,8 @@ jobs:
           expected_workflow_ref="$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"
           [ "$workflow_identity" = "$tag_workflow" ]
           [ "$GITHUB_WORKFLOW_REF" = "$expected_workflow_ref" ]
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Verify actionlint
         shell: bash
         run: |
@@ -88,9 +89,6 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             asset: memocap-aarch64-apple-darwin
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: memocap-x86_64-pc-windows-msvc.exe
     steps:
       - uses: actions/checkout@v7
         with:
@@ -101,20 +99,28 @@ jobs:
           toolchain: 1.88.0
           targets: ${{ matrix.target }}
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
-      - name: Stage Linux/macOS asset
-        if: runner.os != 'Windows'
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin memocap
+      - name: Smoke native binary
         shell: bash
         run: |
-          cp "target/${{ matrix.target }}/release/memocap" "${{ matrix.asset }}"
-          sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"
-      - name: Stage Windows asset
-        if: runner.os == 'Windows'
-        shell: pwsh
+          binary="target/${{ matrix.target }}/release/memocap"
+          version="$(env -i PATH="$PATH" "$binary" --version)"
+          [ "$version" = "memocap ${{ needs.validate.outputs.version }}" ]
+          home="$(mktemp -d)"
+          trap 'rm -rf "$home"' EXIT
+          mkdir -p "$home/A"
+          run=(env -i PATH="$PATH" HOME="$home" MEMOCAP_DB="$home/smoke.db")
+          "${run[@]}" "$binary" status --read-only --json >/dev/null
+          "${run[@]}" "$binary" --repo "$home/A" remember "Release smoke" --json >/dev/null
+          recalled="$("${run[@]}" "$binary" --repo "$home/A" recall "Release smoke" --json)"
+          grep -q "Release smoke" <<< "$recalled"
+      - name: Stage native asset
+        shell: bash
         run: |
-          Copy-Item "target/${{ matrix.target }}/release/memocap.exe" "${{ matrix.asset }}"
-          $hash = (Get-FileHash -Algorithm SHA256 "${{ matrix.asset }}").Hash.ToLower()
-          "$hash  ${{ matrix.asset }}`n" | Set-Content -NoNewline -Encoding ascii "${{ matrix.asset }}.sha256"
+          asset="${{ matrix.asset }}"
+          cp "target/${{ matrix.target }}/release/memocap" "$asset"
+          digest="$(sha256sum "$asset" | awk '{print $1}')"
+          printf '%s  %s\n' "$digest" "$asset" > "$asset.sha256"
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
@@ -145,40 +151,49 @@ jobs:
           assets=(
             memocap-x86_64-unknown-linux-gnu
             memocap-aarch64-apple-darwin
-            memocap-x86_64-pc-windows-msvc.exe
           )
           release_files=()
           shopt -s nullglob
           present=(release-assets/*)
-          [ "${#present[@]}" -eq 6 ]
+          if [ "${#present[@]}" -ne 4 ]; then
+            echo "expected exactly four release assets" >&2
+            exit 1
+          fi
           for path in "${present[@]}"; do
-            [ -f "$path" ] && [ ! -L "$path" ]
+            if [ ! -f "$path" ] || [ -L "$path" ]; then
+              echo "release asset is not a regular file: $path" >&2; exit 1
+            fi
           done
           for asset in "${assets[@]}"; do
             binary="release-assets/$asset"
             checksum="${binary}.sha256"
-            [ -f "$binary" ] && [ -f "$checksum" ]
+            if [ ! -f "$binary" ] || [ ! -f "$checksum" ]; then
+              echo "missing release asset: $asset" >&2; exit 1
+            fi
+            if [ ! -s "$binary" ] || [ ! -s "$checksum" ]; then
+              echo "empty release asset: $asset" >&2; exit 1
+            fi
             digest="$(sha256sum "$binary" | awk '{print $1}')"
             manifest="$(tr -d '\r\n' < "$checksum")"
-            [ "$manifest" = "$digest  $asset" ]
+            [ "$manifest" = "$digest  $asset" ] || { echo "checksum manifest does not match $asset" >&2; exit 1; }
             release_files+=("$binary" "$checksum")
           done
+          expected_names="$(printf '%s\n' "${release_files[@]##*/}" | sort)"
 
           remote_tag_sha() {
             local reference object_type object_sha tag_object
             reference="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")"
             object_type="$(jq -r '.object.type' <<< "$reference")"
             object_sha="$(jq -r '.object.sha' <<< "$reference")"
-            case "$object_type" in
-              commit) printf '%s' "$object_sha" ;;
-              tag)
-                tag_object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha")"
-                [ "$(jq -r '.object.type' <<< "$tag_object")" = commit ]
-                jq -r '.object.sha' <<< "$tag_object"
-                ;;
-              *) return 1 ;;
-            esac
+            if [ "$object_type" = "tag" ]; then
+              tag_object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha")"
+              [ "$(jq -r '.object.type' <<< "$tag_object")" = "commit" ]
+              object_sha="$(jq -r '.object.sha' <<< "$tag_object")"
+            fi
+            printf '%s\n' "$object_sha"
           }
+
+          [ "$(remote_tag_sha)" = "$TAG_SHA" ]
 
           verify_release() {
             local release="$1"
@@ -191,173 +206,112 @@ jobs:
             local release="$1" remote
             while IFS= read -r -d '' remote; do
               case "$remote" in
-                memocap-x86_64-unknown-linux-gnu|memocap-aarch64-apple-darwin|memocap-x86_64-pc-windows-msvc.exe|memocap-x86_64-unknown-linux-gnu.sha256|memocap-aarch64-apple-darwin.sha256|memocap-x86_64-pc-windows-msvc.exe.sha256) ;;
-                *) echo "unexpected release asset $remote" >&2; return 1 ;;
+                memocap-x86_64-unknown-linux-gnu|memocap-aarch64-apple-darwin|memocap-x86_64-unknown-linux-gnu.sha256|memocap-aarch64-apple-darwin.sha256) ;;
+                *) echo "unexpected release asset: $remote" >&2; return 1 ;;
               esac
             done < <(jq -j '.assets[] | .name, "\u0000"' <<< "$release")
           }
 
-          [ "$(remote_tag_sha)" = "$TAG_SHA" ]
-          if release="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets)"; then
+          release_lookup() {
+            local repository listing state
+            [ -n "${GH_TOKEN:-}" ] || {
+              echo "GH_TOKEN is required for release publication" >&2
+              return 1
+            }
+            repository="$(gh api "repos/$GITHUB_REPOSITORY")" || {
+              echo "unable to verify release token repository context" >&2
+              return 1
+            }
+            [ "$(jq -r '.full_name' <<< "$repository")" = "$GITHUB_REPOSITORY" ] || {
+              echo "release token repository context does not match $GITHUB_REPOSITORY" >&2
+              return 1
+            }
+            [ "$(jq -r '.permissions.push' <<< "$repository")" = true ] || {
+              echo "release token lacks push permission for $GITHUB_REPOSITORY" >&2
+              return 1
+            }
+            listing="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")" || {
+              echo "unable to read complete release listing for $GITHUB_REPOSITORY" >&2
+              return 1
+            }
+            state="$(jq -e -c --arg tag "$TAG" '
+              if (type == "array" and length > 0 and all(.[]; type == "array")) then .
+              else error("malformed release listing pages") end
+              | [.[][]] as $releases
+              | if all($releases[]; type == "object" and (.tag_name | type) == "string") then .
+                else error("malformed release listing entry") end
+              | [$releases[] | select(.tag_name == $tag)] as $matches
+              | if ($matches | length) == 0 then {state: "absent"}
+                elif ($matches | length) == 1 then
+                  $matches[0]
+                  | if ((.draft | type) == "boolean")
+                       and ((.prerelease | type) == "boolean")
+                       and ((.assets | type) == "array")
+                       and all(.assets[]; type == "object" and (.name | type) == "string") then
+                      {state: "present", release: {tagName: .tag_name, isDraft: .draft, isPrerelease: .prerelease, assets: [.assets[] | {name: .name}]}}
+                    else error("malformed release entry") end
+                else error("duplicate release entries for tag") end
+            ' <<< "$listing")" || {
+              echo "unable to determine authoritative release state for $TAG" >&2
+              return 1
+            }
+            printf '%s\n' "$state"
+          }
+
+          lookup="$(release_lookup)"
+          release_state="$(jq -r '.state' <<< "$lookup")"
+          if [ "$release_state" = "present" ]; then
+            release="$(jq -c '.release' <<< "$lookup")"
             verify_release "$release"
             verify_known_assets "$release"
-            gh release upload "$TAG" "${release_files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          else
+            existing_directory="$(mktemp -d)"
+            if [ "$(jq '.assets | length' <<< "$release")" -gt 0 ]; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$existing_directory"
+            fi
+            missing_files=()
+            for file in "${release_files[@]}"; do
+              name="${file##*/}"
+              if [ -e "$existing_directory/$name" ]; then
+                if [ ! -f "$existing_directory/$name" ] || [ -L "$existing_directory/$name" ]; then
+                  echo "existing release asset is not a regular file: $name" >&2; exit 1
+                fi
+                if ! cmp --silent "$file" "$existing_directory/$name"; then
+                  echo "existing release asset differs: $name" >&2
+                  exit 1
+                fi
+              else
+                missing_files+=("$file")
+              fi
+            done
+            if [ "${#missing_files[@]}" -gt 0 ]; then
+              gh release upload "$TAG" "${missing_files[@]}" --repo "$GITHUB_REPOSITORY"
+            fi
+          elif [ "$release_state" = "absent" ]; then
             gh release create "$TAG" "${release_files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --target "$TAG_SHA" --title "$TAG" --generate-notes
+          else
+            echo "unexpected release lookup state for $TAG" >&2
+            exit 1
           fi
 
           [ "$(remote_tag_sha)" = "$TAG_SHA" ]
           release="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets)"
           verify_release "$release"
           verify_known_assets "$release"
-          expected_names="$(printf '%s\n' "${release_files[@]##*/}" | sort)"
           actual_names="$(jq -r '.assets[].name' <<< "$release" | tr -d '\r' | sort)"
-          [ "$actual_names" = "$expected_names" ]
+          [ "$actual_names" = "$expected_names" ] || { echo "release assets do not match expected set" >&2; exit 1; }
 
           verify_directory="$(mktemp -d)"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$verify_directory"
+          # shellcheck disable=SC2012
+          [ "$(ls -1A "$verify_directory" | sort)" = "$expected_names" ] || { echo "downloaded release assets do not match expected set" >&2; exit 1; }
           for asset in "${assets[@]}"; do
-            cmp --silent "release-assets/$asset" "$verify_directory/$asset"
-            cmp --silent "release-assets/${asset}.sha256" "$verify_directory/${asset}.sha256"
+            if ! cmp --silent "release-assets/$asset" "$verify_directory/$asset"; then
+              echo "downloaded release asset does not match: $asset" >&2
+              exit 1
+            fi
+            if ! cmp --silent "release-assets/${asset}.sha256" "$verify_directory/${asset}.sha256"; then
+              echo "downloaded release checksum does not match: $asset" >&2
+              exit 1
+            fi
             (cd "$verify_directory" && sha256sum --check --strict "${asset}.sha256")
           done
-
-  registry:
-    needs: [validate, release]
-    runs-on: ubuntu-24.04
-    environment: npm-release
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate.outputs.sha }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-      - id: registry
-        name: Inspect registry package
-        shell: bash
-        run: |
-          set -euo pipefail
-          package="$(node -p "require('./package.json').name")"
-          version="$(node -p "require('./package.json').version")"
-          error_file="$RUNNER_TEMP/npm-view-error"
-          if npm view "$package@$version" --json > "$RUNNER_TEMP/npm-package.json" 2> "$error_file"; then
-            printf 'state=present\n' >> "$GITHUB_OUTPUT"
-          elif ! grep -q 'E404' "$error_file"; then
-            cat "$error_file" >&2
-            exit 1
-          elif [ "$GITHUB_RUN_ATTEMPT" -eq 1 ]; then
-            printf 'state=absent\n' >> "$GITHUB_OUTPUT"
-          else
-            for attempt in {1..10}; do
-              if npm view "$package@$version" --json > "$RUNNER_TEMP/npm-package.json" 2> "$error_file"; then
-                printf 'state=present\n' >> "$GITHUB_OUTPUT"
-                exit 0
-              elif ! grep -q 'E404' "$error_file"; then
-                cat "$error_file" >&2
-                exit 1
-              elif [ "$attempt" -lt 10 ]; then
-                sleep 2
-              fi
-            done
-            printf 'state=absent\n' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Publish missing package
-        if: steps.registry.outputs.state == 'absent'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if npm publish --access public --provenance --ignore-scripts; then
-            :
-          else
-            echo "npm publish reported failure; checking registry visibility" >&2
-          fi
-      - name: Verify registry package and provenance
-        if: always()
-        env:
-          TAG: ${{ needs.validate.outputs.tag }}
-          TAG_SHA: ${{ needs.validate.outputs.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          package="$(node -p "require('./package.json').name")"
-          version="$(node -p "require('./package.json').version")"
-          expected_integrity="$(npm pack --ignore-scripts --dry-run --json | jq -r '.[0].integrity')"
-          actual="$RUNNER_TEMP/npm-package-verified.json"
-          normalize_repository_url() {
-            local repository="$1"
-            repository="${repository#git+}"
-            repository="${repository%/}"
-            repository="${repository%.git}"
-            printf '%s' "$repository"
-          }
-          expected_repository="$(normalize_repository_url "$(node -p "require('./package.json').repository.url")")"
-          expected_workflow=".github/workflows/release.yml"
-          expected_ref="refs/tags/$TAG"
-          expected_run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          provenance_matches() {
-            local audit="$1" payload statement
-            while IFS= read -r payload; do
-              statement="$(node -e 'process.stdout.write(Buffer.from(process.argv[1], "base64").toString("utf8"))' "$payload")" || continue
-              if jq -e \
-                --arg repository "$expected_repository" \
-                --arg workflow "$expected_workflow" \
-                --arg ref "$expected_ref" \
-                --arg sha "$TAG_SHA" \
-                --arg run "$expected_run" '
-                  .predicate.buildDefinition.externalParameters.workflow as $provenance_workflow |
-                  (.predicate.runDetails.metadata.invocationId | strings) as $provenance_invocation |
-                  $provenance_workflow.repository == $repository and
-                  $provenance_workflow.path == $workflow and
-                  $provenance_workflow.ref == $ref and
-                  any(.predicate.buildDefinition.resolvedDependencies[]?;
-                    .uri == ("git+" + $repository + "@" + $ref) and
-                    .digest.gitCommit == $sha
-                  ) and
-                  ($provenance_invocation | startswith($run + "/attempts/")) and
-                  ($provenance_invocation | ltrimstr($run + "/attempts/") | test("^[1-9][0-9]*$"))
-                ' <<< "$statement" >/dev/null; then
-                return 0
-              fi
-            done < <(
-              jq -r --arg package "$package" --arg version "$version" '
-                .verified[]? |
-                select(.name == $package and .version == $version) |
-                .attestationBundles[]? |
-                select(.predicateType == "https://slsa.dev/provenance/v1") |
-                .bundle.dsseEnvelope.payload // empty
-              ' <<< "$audit"
-            )
-            return 1
-          }
-          registry_matches() {
-            npm view "$package@$version" --json > "$actual" || return 1
-            [ "$(jq -r '.name' "$actual")" = "$package" ] || return 1
-            [ "$(jq -r '.version' "$actual")" = "$version" ] || return 1
-            registry_repository="$(normalize_repository_url "$(jq -r '.repository.url' "$actual")")"
-            [ "$registry_repository" = "$expected_repository" ] || return 1
-            [ "$(jq -r '.dist.integrity' "$actual")" = "$expected_integrity" ] || return 1
-            verify_directory="$(mktemp -d)"
-            (
-              npm install --ignore-scripts --package-lock=false --prefix "$verify_directory" "$package@$version" || exit 1
-              cd "$verify_directory"
-              audit="$(npm audit signatures --json --include-attestations)" || exit 1
-              provenance_matches "$audit"
-            )
-          }
-
-          for verification_attempt in {1..10}; do
-            if registry_matches; then
-              exit 0
-            fi
-            if [ "$verification_attempt" -lt 10 ]; then
-              sleep 2
-            fi
-          done
-          echo "registry package or provenance did not become visible" >&2
-          exit 1

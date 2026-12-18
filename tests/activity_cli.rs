@@ -3,6 +3,19 @@ mod support;
 use support::Fixture;
 
 #[test]
+fn retired_host_inputs_fail_during_parsing() {
+    let f = Fixture::new();
+    for args in [
+        &["--targets-json", "[]", "status", "--json"][..],
+        &["activity", "record", "--payload", "{}", "--json"][..],
+    ] {
+        let receipt = f.json(args, false);
+        assert_eq!(receipt["operation"], "parse", "{args:?}");
+        assert!(!f.database.exists());
+    }
+}
+
+#[test]
 fn activity_contains_actual_commits_and_recall_phases_without_content_copies() {
     let f = Fixture::new();
     let write = f.json(&["remember", "private memory body", "--json"], true);
@@ -74,27 +87,25 @@ fn plugin_metadata_phases_deduplicate_and_support_multiple_targets() {
         "started_at":chrono::Utc::now().to_rfc3339(),"elapsed_ms":0,
         "context":{"repository_ids":[a["targets"][0]["repository_id"],b["targets"][0]["repository_id"]],"actor":"plugin","session_id":"session-1","message_id":"message-1","origin":"plugin","backend":"local"},
         "detail":{"phase":"injection_prepared","metadata":{"status":"ok","injected_ids":[1],"cache_hit":true}},"receipt":null}).to_string();
-    let args = [
-        "activity",
-        "record",
-        "--payload",
-        &payload,
-        "--repo",
-        f.a.to_str().unwrap(),
-        "--repo",
-        f.b.to_str().unwrap(),
-        "--json",
-    ];
-    let first = f.json(&args, true);
-    let duplicate = f.json(&args, true);
-    assert_eq!(first["activity_status"], "recorded");
-    assert_eq!(duplicate["activity_status"], "duplicate");
+    use memocap::activity::{ActivityEvent, ActivityStore, RecordOutcome};
+    let event: ActivityEvent = serde_json::from_str(&payload).unwrap();
+    let mut store = ActivityStore::open(&f.database).unwrap();
+    assert_eq!(store.record(&event).unwrap(), RecordOutcome::Recorded);
+    assert_eq!(store.record(&event).unwrap(), RecordOutcome::Duplicate);
+    drop(store);
     let events = f.json(
         &["activity", "list", "--session", "session-1", "--json"],
         true,
     );
     assert_eq!(events["events"].as_array().unwrap().len(), 1);
     assert_eq!(events["events"][0]["context"]["origin"], "plugin");
+    assert_eq!(
+        events["events"][0]["context"]["repository_ids"],
+        serde_json::json!([
+            a["targets"][0]["repository_id"],
+            b["targets"][0]["repository_id"]
+        ])
+    );
 }
 
 #[test]

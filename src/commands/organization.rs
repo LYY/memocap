@@ -1,7 +1,6 @@
 use anyhow::{bail, Result};
 use clap::Subcommand;
 use memocap::{
-    config,
     organization::{self, Error, Output},
     paths::Paths,
     receipt::{Receipt, Status},
@@ -109,19 +108,10 @@ fn execute(
     options: &crate::Cli,
     receipt: &mut Receipt,
 ) -> organization::Result<Output> {
-    if !options.repo.is_empty()
-        || !options.repository_id.is_empty()
-        || options.targets_json.is_some()
-    {
+    if !options.repo.is_empty() || !options.repository_id.is_empty() {
         return Err(Error::before(
             "invalid_arguments",
             "organize scans the complete local database and rejects target selectors",
-        ));
-    }
-    if config::configured_address().is_some() {
-        return Err(Error::before(
-            "unsupported_backend",
-            "organization supports only the configured local backend",
         ));
     }
     if !options.json {

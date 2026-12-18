@@ -1,9 +1,9 @@
 [package]
 name = "memocap"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.88"
-description = "Local-first SQLite memory CLI for OpenCode"
+description = "Local-first SQLite memory CLI"
 license = "MIT"
 repository = "https://github.com/LYY/memocap"
 
@@ -11,15 +11,11 @@ repository = "https://github.com/LYY/memocap"
 anyhow = "1.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive"] }
-crossterm = "0.28"
 dirs = "6.0"
-ratatui = "0.29"
 rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-tiny_http = "0.12"
-ureq = { version = "2.12", features = ["json"] }
 url = "2.5"
 
 [dev-dependencies]

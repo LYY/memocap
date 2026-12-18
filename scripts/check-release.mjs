@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
-const PACKAGE_NAME = "@lyy-gh/memocap";
 const REPOSITORY = "LYY/memocap";
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
@@ -14,10 +13,6 @@ function rootDirectory(arguments_) {
     return resolve(arguments_[1]);
   }
   throw new Error("usage: RELEASE_TAG=v<version> node scripts/check-release.mjs [--root directory]");
-}
-
-function jsonFile(path) {
-  return JSON.parse(readFileSync(path, "utf8"));
 }
 
 function repositoryId(repository, source) {
@@ -47,7 +42,7 @@ function cargoMetadata(root) {
   return JSON.parse(execution.stdout);
 }
 
-function lockVersion(lockfile, packageName) {
+function lockVersion(lockfile) {
   const matches = lockfile
     .split(/^\[\[package\]\]\s*$/m)
     .slice(1)
@@ -55,45 +50,36 @@ function lockVersion(lockfile, packageName) {
       name: block.match(/^name = "([^"]+)"$/m)?.[1],
       version: block.match(/^version = "([^"]+)"$/m)?.[1],
     }))
-    .filter((entry) => entry.name === packageName);
+    .filter((entry) => entry.name === "memocap");
   if (matches.length !== 1 || !matches[0].version) {
-    throw new Error(`Cargo.lock must contain one ${packageName} package`);
+    throw new Error("Cargo.lock must contain one memocap package");
   }
   return matches[0].version;
 }
 
 function checkRelease(root, tag) {
-  const packageJson = jsonFile(resolve(root, "package.json"));
-  if (packageJson.name !== PACKAGE_NAME) {
-    throw new Error(`package name must be ${PACKAGE_NAME}`);
-  }
-  if (typeof packageJson.version !== "string" || !SEMVER.test(packageJson.version)) {
-    throw new Error("package.json version must be valid semver");
-  }
   if (!tag.startsWith("v") || !SEMVER.test(tag.slice(1))) {
     throw new Error("RELEASE_TAG must be v-prefixed semver");
   }
-  if (tag !== `v${packageJson.version}`) {
-    throw new Error(`RELEASE_TAG must equal v${packageJson.version}`);
-  }
-  if (repositoryId(packageJson.repository, "package.json") !== REPOSITORY) {
-    throw new Error(`package.json repository must be ${REPOSITORY}`);
-  }
+  const version = tag.slice(1);
 
   const metadata = cargoMetadata(root);
-  const packages = metadata.packages.filter((value) => value.name === "memocap");
+  const packages = (metadata.packages ?? []).filter((value) => value.name === "memocap");
   if (packages.length !== 1) {
     throw new Error("Cargo metadata must contain one memocap package");
   }
   const cargoPackage = packages[0];
-  if (cargoPackage.version !== packageJson.version) {
-    throw new Error("Cargo metadata version must match package.json version");
+  if (typeof cargoPackage.version !== "string" || !SEMVER.test(cargoPackage.version)) {
+    throw new Error("Cargo metadata version must be valid semver");
+  }
+  if (cargoPackage.version !== version) {
+    throw new Error(`Cargo metadata version must match RELEASE_TAG v${version}`);
   }
   if (repositoryId(cargoPackage.repository, "Cargo metadata") !== REPOSITORY) {
     throw new Error(`Cargo metadata repository must be ${REPOSITORY}`);
   }
-  if (lockVersion(readFileSync(resolve(root, "Cargo.lock"), "utf8"), "memocap") !== packageJson.version) {
-    throw new Error("Cargo.lock version must match package.json version");
+  if (lockVersion(readFileSync(resolve(root, "Cargo.lock"), "utf8")) !== version) {
+    throw new Error(`Cargo.lock version must match Cargo metadata version ${version}`);
   }
 }
 

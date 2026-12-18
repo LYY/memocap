@@ -12,7 +12,6 @@ mod caller;
 mod history;
 mod reads;
 mod recall;
-mod recovery;
 mod writes;
 pub use caller::Caller;
 
@@ -89,9 +88,6 @@ pub enum Command {
         event: Box<activity::ActivityEvent>,
     },
     ActivityPrepare,
-    OperationStatus {
-        recovery: String,
-    },
     Transfer {
         action: store::CopyMoveAction,
         id: i64,
@@ -139,7 +135,6 @@ impl Command {
             Self::ActivityShow { .. } => "activity_show",
             Self::ActivityRecord { .. } => "activity_record",
             Self::ActivityPrepare => "activity_prepare",
-            Self::OperationStatus { .. } => "operation_status",
             Self::Transfer { action, .. } => action.as_str(),
             Self::Domain { .. } => "domain",
         }

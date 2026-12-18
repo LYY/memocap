@@ -1,15 +1,12 @@
-#[path = "support/receipt_server.rs"]
-#[expect(dead_code, reason = "Shared fixture also covers remote failure modes.")]
-mod receipt_server;
 #[path = "support/observable.rs"]
 mod support;
 
-use memocap::{discovery::Discovery, remote, store::MatchMode};
-use serde_json::{json, Value};
+use memocap::{discovery::Discovery, store::MatchMode};
+use serde_json::json;
 use support::Fixture;
 
 #[test]
-fn chinese_substrings_and_paraphrases_reach_native_json_and_remote() {
+fn chinese_substrings_and_paraphrases_reach_native_json_and_plaintext() {
     let fixture = Fixture::new();
     let saved = fixture.json(&["remember", "数据库变更必须保留用户数据", "--json"], true);
     for query in ["数据库", "数据库迁移有什么要求"] {
@@ -19,40 +16,6 @@ fn chinese_substrings_and_paraphrases_reach_native_json_and_remote() {
         assert!(plain.status.success());
         assert!(String::from_utf8_lossy(&plain.stdout).contains("数据库变更必须保留用户数据"));
     }
-    let (address, worker) =
-        receipt_server::start(fixture.database.clone(), receipt_server::Mode::Normal, 6);
-    for query in ["数据库", "数据库迁移有什么要求"] {
-        let output = fixture
-            .command(&["recall", query, "--json"])
-            .env("MEMOCAP_ADDR", &address)
-            .env("MEMOCAP_TOKEN", "receipt-test-token")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(receipt["returned_ids"], saved["returned_ids"]);
-        let scope = memocap::scope::resolve_readonly(&fixture.a).unwrap();
-        let memories = remote::recall(
-            &address,
-            "receipt-test-token",
-            remote::RecallRequest {
-                repository: scope.repository(),
-                discovery: &Discovery::Library,
-                match_mode: MatchMode::All,
-                query,
-                limit: 3,
-                kind: None,
-                max_chars: Some(6000),
-            },
-        )
-        .unwrap();
-        assert_eq!(memories.len(), 1);
-        assert_eq!(json!(memories[0].memory.id), saved["returned_ids"][0]);
-    }
-    assert!(matches!(
-        worker.join().termination,
-        receipt_server::Termination::Completed
-    ));
 }
 
 #[test]

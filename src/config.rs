@@ -1,14 +1,13 @@
+use std::env::VarError;
 use std::path::PathBuf;
 
-use anyhow::{anyhow, Result};
+use anyhow::{bail, Result};
 
 use crate::paths::Paths;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    Local { database: PathBuf },
-    Remote { address: String, token: String },
-}
+const LEGACY_ADDRESS_VARIABLES: [&str; 3] = ["MEMOCAP_ADDR", "MEMOCAP_URL", "MEMOCAP_ADDRESS"];
+const LEGACY_REMOTE_ERROR: &str =
+    "legacy remote configuration is unsupported; unset MEMOCAP_ADDR, MEMOCAP_URL, and MEMOCAP_ADDRESS";
 
 #[must_use]
 pub fn normalize_opt(value: Option<&str>) -> Option<String> {
@@ -18,57 +17,34 @@ pub fn normalize_opt(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[must_use]
-pub fn configured_address() -> Option<String> {
-    normalize_opt(std::env::var("MEMOCAP_ADDR").ok().as_deref())
-        .or_else(|| normalize_opt(std::env::var("MEMOCAP_URL").ok().as_deref()))
-        .or_else(|| normalize_opt(std::env::var("MEMOCAP_ADDRESS").ok().as_deref()))
-}
-
-#[must_use]
-pub fn configured_token() -> Option<String> {
-    normalize_opt(std::env::var("MEMOCAP_TOKEN").ok().as_deref())
-}
-
-pub fn require_token() -> Result<String> {
-    configured_token().ok_or_else(|| anyhow!("MEMOCAP_TOKEN is required"))
-}
-
-pub fn resolve_target_from(
-    address: Option<&str>,
-    token: Option<&str>,
-    database: PathBuf,
-) -> Result<Target> {
-    match normalize_opt(address) {
-        None => Ok(Target::Local { database }),
-        Some(address) => {
-            let token = normalize_opt(token)
-                .ok_or_else(|| anyhow!("MEMOCAP_TOKEN is required when a remote address is set"))?;
-            Ok(Target::Remote { address, token })
-        }
-    }
-}
-
-pub fn resolve_target() -> Result<Target> {
-    resolve_target_from(
-        configured_address().as_deref(),
-        configured_token().as_deref(),
-        Paths::discover()?.database,
-    )
-}
-
-#[must_use]
-pub fn token_matches(expected: &str, provided: &str) -> bool {
-    let expected = expected.as_bytes();
-    let provided = provided.as_bytes();
-    if expected.is_empty() || expected.len() != provided.len() {
-        return false;
-    }
-    expected
+pub fn reject_legacy_remote_configuration() -> Result<()> {
+    if LEGACY_ADDRESS_VARIABLES
         .iter()
-        .zip(provided.iter())
-        .fold(0u8, |acc, (left, right)| acc | (left ^ right))
-        == 0
+        .any(|variable| legacy_address_is_configured(std::env::var(variable)))
+    {
+        bail!(LEGACY_REMOTE_ERROR);
+    }
+    Ok(())
+}
+
+fn legacy_address_is_configured(value: Result<String, VarError>) -> bool {
+    match value {
+        Ok(value) => !value.trim().is_empty(),
+        Err(VarError::NotPresent) => false,
+        Err(VarError::NotUnicode(_)) => true,
+    }
+}
+
+pub fn resolve_local_target_from(address: Option<&str>, database: PathBuf) -> Result<PathBuf> {
+    if normalize_opt(address).is_some() {
+        bail!(LEGACY_REMOTE_ERROR);
+    }
+    Ok(database)
+}
+
+pub fn resolve_target() -> Result<PathBuf> {
+    reject_legacy_remote_configuration()?;
+    Ok(Paths::discover()?.database)
 }
 
 #[cfg(test)]
@@ -76,57 +52,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_address_stays_local() {
-        let target =
-            resolve_target_from(None, Some("secret"), PathBuf::from("/tmp/memocap.db")).unwrap();
+    fn unreadable_legacy_address_is_not_treated_as_missing() {
+        assert!(legacy_address_is_configured(Err(VarError::NotUnicode(
+            "placeholder".into(),
+        ))));
+        assert!(!legacy_address_is_configured(Err(VarError::NotPresent)));
+        assert!(!legacy_address_is_configured(Ok(" \t".into())));
+        assert!(legacy_address_is_configured(Ok("configured".into())));
+    }
+
+    #[test]
+    fn token_only_stays_local() {
+        let database = PathBuf::from("/tmp/memocap.db");
         assert_eq!(
-            target,
-            Target::Local {
-                database: PathBuf::from("/tmp/memocap.db")
-            }
+            resolve_local_target_from(None, database.clone()).unwrap(),
+            database
         );
     }
 
     #[test]
     fn empty_address_stays_local() {
-        let target =
-            resolve_target_from(Some("  "), Some("secret"), PathBuf::from("/tmp/memocap.db"))
-                .unwrap();
-        assert!(matches!(target, Target::Local { .. }));
-    }
-
-    #[test]
-    fn address_and_token_select_remote() {
-        let target = resolve_target_from(
-            Some("http://127.0.0.1:8787"),
-            Some("secret"),
-            PathBuf::from("/tmp/memocap.db"),
-        )
-        .unwrap();
+        let database = PathBuf::from("/tmp/memocap.db");
         assert_eq!(
-            target,
-            Target::Remote {
-                address: "http://127.0.0.1:8787".into(),
-                token: "secret".into(),
-            }
+            resolve_local_target_from(Some("  "), database.clone()).unwrap(),
+            database
         );
     }
 
     #[test]
-    fn address_without_token_is_error() {
-        assert!(resolve_target_from(
-            Some("http://127.0.0.1:8787"),
-            None,
-            PathBuf::from("/tmp/memocap.db")
+    fn nonempty_legacy_address_is_rejected_without_echoing_values() {
+        let error = resolve_local_target_from(
+            Some("http://legacy-address-secret.invalid/secret-marker"),
+            PathBuf::from("/tmp/memocap.db"),
         )
-        .is_err());
-    }
-
-    #[test]
-    fn token_reject_wrong_or_empty() {
-        assert!(!token_matches("secret", "wrong"));
-        assert!(!token_matches("secret", ""));
-        assert!(!token_matches("", "secret"));
-        assert!(token_matches("secret", "secret"));
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("legacy remote"));
+        assert!(!error.contains("legacy-address-secret"));
+        assert!(!error.contains("secret-marker"));
     }
 }

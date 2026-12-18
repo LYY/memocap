@@ -1,9 +1,9 @@
 # Schema Versioning Contract
 
-This document defines the SQLite lifecycle contract for package `0.8.0`.
-Package `0.8.0`, database schema `2.3`, setup manifest format `2`, and receipt
-`format_version: 1` are independent identities. This contract does not claim
-that the package has been published.
+This document defines the SQLite lifecycle contract for package `0.9.0`.
+Package `0.9.0`, database schema `2.3`, and receipt `format_version: 1` are
+independent identities. This contract does not claim that the package has been
+published.
 
 ## Main Database
 
@@ -15,7 +15,7 @@ Schema `2.3` retains nullable `memories.organized_at` with default `NULL`, intro
 value means the record is pending organization. A non-null value records a
 successful organization action. New records and copies start with `NULL`; moves
 and ordinary content edits preserve the existing value. The organization
-workflow is described in the [runtime guide](https://github.com/LYY/memocap/blob/ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf/skills/memocap/references/memory-organization.md).
+workflow is described in the [README](../README.md#memory-organization).
 Schema validation requires the column with its nullable `TEXT` shape and
 `NULL` default. A missing or incompatible column is rejected; it is never
 synthesized during inspection or treated as an implicit `NULL` field.
@@ -52,7 +52,7 @@ main database. There is no blanket cleanup action.
 Read-write preparation creates a missing database directly at schema `2.3`.
 It upgrades only the exact supported schema `2.2` to `2.3`, as specified below.
 Schema `2.2` is the historical schema used by package `0.5.0`. Packages `0.6.0`,
-`0.7.0`, `0.7.1`, and `0.8.0` use schema `2.3`.
+`0.7.0`, `0.7.1`, `0.8.0`, and `0.9.0` use schema `2.3`.
 
 `memocap status --read-only --json` inspects without running lifecycle
 transitions. Its successful format-1 receipt reports:
@@ -68,8 +68,8 @@ Schemas `2.1`, `2.0` and `1.0`, pre-versioned databases, unknown or future versi
 metadata or required structures, and corrupt databases fail without reset.
 Consumers should use exit status and structured receipt fields, not error prose.
 
-`memocap status --read-only` and setup `doctor` do not initialize or migrate a
-main database, prune retained activity, or write activity or repository hints.
+`memocap status --read-only` does not initialize or migrate a main database,
+prune retained activity, or write activity or repository hints.
 `memocap activity list/show` use SQLite read-only connections; they do not
 prepare the database and may fail when activity tables are absent. Ordinary
 memory commands such as `memocap list` use read-write access and can initialize
@@ -80,9 +80,7 @@ without an owner-generated snapshot.
 
 `memocap activity prepare --json` explicitly prepares the local main database.
 It creates schema `2.3` or upgrades exact schema `2.2`, then prepares activity
-retention. Preparation can prune retained events. Remote preparation is not
-available to a client; a server administrator runs it locally against the
-server's configured main database.
+retention. Preparation can prune retained events.
 
 ## The 2.2 to 2.3 Upgrade
 
@@ -125,22 +123,20 @@ pre-versioned, malformed, unknown, future, different-major, or otherwise
 unsupported schema is refused without changing its rows or schema. There is no
 automatic reset, core-table rebuild, export/import, or fallback migration.
 
-For the managed update from package `0.7.1` to `0.8.0`, the installed CLI must report
-`ready`/`2.3` during setup preflight. Target readiness requires the selected exact
-`0.8.0` CLI and an independent `ready`/`2.3` readback with activity ready. A valid
-ready `2.3` database needs no schema preparation for this package update; its
-database data remains unchanged, and unrelated configuration and existing
-permissions are retained. Check, doctor, and setup dry-run do not initialize,
+When replacing the binary from package `0.8.0` to `0.9.0`, the installed CLI
+reports `ready`/`2.3`; after replacing it, the exact `0.9.0` CLI must
+independently report `ready`/`2.3` with activity ready. A valid ready `2.3`
+database needs no schema preparation for this package update; its database data
+remains unchanged. `memocap status --read-only --json` does not initialize,
 migrate, prune, or record activity. Exact schema `2.2` still reports
 `upgrade_needed` until separately authorized preparation. This immediate-prior
-installer path does not promise old-binary interoperability or recovery from
-older managed installers.
+binary update path does not promise old-binary interoperability or recovery of
+superseded installation formats.
 
 ## Organization Lifecycle
 
-Organization is local-only. A configured remote target is rejected before local
-or network access; the feature does not change existing remote operations or
-add a network protocol.
+Organization is local-only. A legacy remote address configuration is rejected
+before local or network access; the feature does not add a network protocol.
 
 Organization page and read operations require an existing validated schema
 `2.3`. They do not initialize or migrate the database, write repository hints or
@@ -205,7 +201,8 @@ First use normal interfaces and explicitly confirmed paths whose
 resolved IDs match the existing scopes. If those interfaces are insufficient,
 propose one controlled operation with a concrete reviewable change list. This
 contract introduces no automatic filesystem scan, persistent backfill command,
-or backfill skill, and infers no identity from memory prose or old hints.
+or persistent backfill command, and infers no identity from memory prose or old
+hints.
 
 ## Compatibility Boundary
 

@@ -64,6 +64,12 @@ impl CopyMoveRequest {
             .applicability_note
             .map(|note| note.trim().to_owned())
             .filter(|note| !note.is_empty());
+        if let Some(note) = &applicability_note {
+            anyhow::ensure!(
+                !crate::credentials::contains(note),
+                "applicability note contains an obvious credential; remove it before saving"
+            );
+        }
         let mutation = StoredMutation {
             action: input.action,
             memory_id: input.memory_id,

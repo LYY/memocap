@@ -7,7 +7,6 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     config,
-    config::Target,
     scope::{DomainId, PlacementId, RepositoryId, ResolvedScope},
     store::{self, InventoryMemory, RememberOptions, VisibleStackStatus},
 };
@@ -54,13 +53,7 @@ pub fn current_scope() -> Result<ResolvedScope> {
 }
 
 pub fn local_database() -> Result<PathBuf> {
-    if config::configured_address().is_some() {
-        bail!("scope commands are only available in local mode");
-    }
-    match config::resolve_target()? {
-        Target::Local { database } => Ok(database),
-        Target::Remote { .. } => bail!("scope commands are only available in local mode"),
-    }
+    config::resolve_target()
 }
 
 pub fn placement_selector(
@@ -111,12 +104,6 @@ pub fn list_placed(
     list_placed_for(database, selector.as_ref(), repository.as_ref(), limit)
 }
 
-pub fn list_visible(database: &Path, repository: &RepositoryId) -> Result<Vec<InventoryMemory>> {
-    let connection = store::open(database)?;
-    let sources = read_sources(&connection, None, Some(repository))?;
-    store::visible_inventory(&connection, &sources)
-}
-
 fn list_placed_for(
     database: &Path,
     selector: Option<&PlacementSelector>,
@@ -126,12 +113,6 @@ fn list_placed_for(
     let connection = store::open(database)?;
     let sources = read_sources(&connection, selector, repository)?;
     store::list_inventory(&connection, &sources, limit)
-}
-
-pub fn visible_status(database: &Path, repository: &RepositoryId) -> Result<VisibleStackStatus> {
-    let connection = store::open(database)?;
-    let sources = store::visible_sources(&connection, repository)?;
-    store::visible_status(&connection, &sources)
 }
 
 pub fn forget_placed(

@@ -1,39 +1,63 @@
-# npm Trusted Publishing Migration
+# Release Trust Contract
 
-The registry job uses the GitHub Environment `npm-release`. This workflow change does not modify npm's existing trusted-publisher configuration. A package owner must complete this migration after the workflow is merged and before the next release.
+memocap publishes native binaries directly through GitHub Releases. The
+current native release contract requires no npm registry job, package manifest,
+or package-manager install step. Historical npm releases (including
+`@lyy-gh/memocap`) and their trusted-publisher binding remain preserved
+configuration; do not query, change, or remove them as part of the native
+release chain.
 
-## Required Operator Steps
+## Published assets
 
-1. Sign in to the npm account that administers `@lyy-gh/memocap` and enable 2FA for account changes and publishes if it is not already enabled:
+A release for tag `v0.9.0` builds from the exact tagged source commit and
+publishes exactly four assets:
 
-   ```bash
-   npm profile enable-2fa auth-and-writes
-   ```
+- `memocap-x86_64-unknown-linux-gnu`
+- `memocap-x86_64-unknown-linux-gnu.sha256`
+- `memocap-aarch64-apple-darwin`
+- `memocap-aarch64-apple-darwin.sha256`
 
-2. In the `LYY/memocap` GitHub repository, create the `npm-release` Environment before the first release using this workflow. Configure any required reviewers or deployment restrictions there.
+Each `.sha256` manifest contains the SHA-256 digest and file name of its
+binary in `sha256sum --check` format. No Windows asset, npm tarball, installer
+script, or additional file is published by the current release. The release workflow validates the tag
+against Cargo metadata (`Cargo.toml` version), rejects unknown or conflicting
+assets, reuses an already-published asset only when its downloaded content
+matches the freshly built content, and independently downloads and verifies the
+complete asset set after publication.
 
-3. List the package's trusted publishers. Identify the existing GitHub publisher for `LYY/memocap` and `release.yml` that has no environment claim, then record its ID:
+## Verify a download
 
-   ```bash
-   npm trust list @lyy-gh/memocap
-   ```
+Download the binary and its `.sha256` manifest from the same GitHub Release,
+then verify the checksum before running the binary:
 
-4. Revoke only that no-environment publisher:
+```sh
+version=0.9.0
+target=x86_64-unknown-linux-gnu
+base="https://github.com/LYY/memocap/releases/download/v${version}"
+curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}"
+curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256"
+shasum -a 256 --check "memocap-${target}.sha256"   # sha256sum on Linux
+./"memocap-${target}" --version
+```
 
-   ```bash
-   npm trust revoke --id <no-environment-trust-id> @lyy-gh/memocap
-   ```
+A checksum mismatch or unexpected version output is a stop condition. The
+binary is self-contained; do not fetch or run any installer, plugin, skill, or
+npm package to complete the installation. See [INSTALL.md](INSTALL.md) for
+installation, upgrades, data locations, and schema preparation.
 
-5. Create the exact replacement. `--allow-publish` grants npm's `createPackage` permission:
+## Build provenance
 
-   ```bash
-   npm trust github @lyy-gh/memocap --repository LYY/memocap --file release.yml --environment npm-release --allow-publish
-   ```
+Release binaries are produced by the repository's GitHub Actions release
+workflow for the tagged commit:
 
-6. Confirm the resulting publisher lists repository `LYY/memocap`, workflow `release.yml`, environment `npm-release`, and publish permission:
+- the workflow runs in the `LYY/memocap` repository;
+- both targets are built from the same checked-out commit with the pinned Rust
+  toolchain declared in the workflow;
+- the release job verifies the tag matches the Cargo package version, checks
+  the expected source commit, and refuses a conflicting asset of the same name;
+- SHA-256 manifests are generated from the built binaries and verified again
+  after upload.
 
-   ```bash
-   npm trust list @lyy-gh/memocap
-   ```
-
-Do not run these commands from CI. They change npm registry trust and require the package owner's 2FA confirmation.
+The release contract is defined by `.github/workflows/release.yml`. Do not
+modify historical npm trust settings or use npm account commands for this
+release chain.
