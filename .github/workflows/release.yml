@@ -160,13 +160,19 @@ jobs:
             exit 1
           fi
           for path in "${present[@]}"; do
-            [ -f "$path" ] && [ ! -L "$path" ] || { echo "release asset is not a regular file: $path" >&2; exit 1; }
+            if [ ! -f "$path" ] || [ -L "$path" ]; then
+              echo "release asset is not a regular file: $path" >&2; exit 1
+            fi
           done
           for asset in "${assets[@]}"; do
             binary="release-assets/$asset"
             checksum="${binary}.sha256"
-            [ -f "$binary" ] && [ -f "$checksum" ] || { echo "missing release asset: $asset" >&2; exit 1; }
-            [ -s "$binary" ] && [ -s "$checksum" ] || { echo "empty release asset: $asset" >&2; exit 1; }
+            if [ ! -f "$binary" ] || [ ! -f "$checksum" ]; then
+              echo "missing release asset: $asset" >&2; exit 1
+            fi
+            if [ ! -s "$binary" ] || [ ! -s "$checksum" ]; then
+              echo "empty release asset: $asset" >&2; exit 1
+            fi
             digest="$(sha256sum "$binary" | awk '{print $1}')"
             manifest="$(tr -d '\r\n' < "$checksum")"
             [ "$manifest" = "$digest  $asset" ] || { echo "checksum manifest does not match $asset" >&2; exit 1; }
@@ -266,7 +272,9 @@ jobs:
             for file in "${release_files[@]}"; do
               name="${file##*/}"
               if [ -e "$existing_directory/$name" ]; then
-                [ -f "$existing_directory/$name" ] && [ ! -L "$existing_directory/$name" ] || { echo "existing release asset is not a regular file: $name" >&2; exit 1; }
+                if [ ! -f "$existing_directory/$name" ] || [ -L "$existing_directory/$name" ]; then
+                  echo "existing release asset is not a regular file: $name" >&2; exit 1
+                fi
                 if ! cmp --silent "$file" "$existing_directory/$name"; then
                   echo "existing release asset differs: $name" >&2
                   exit 1

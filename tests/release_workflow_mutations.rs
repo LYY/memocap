@@ -171,10 +171,10 @@ fn release_contract_rejects_publication_and_reconciliation_mutations() {
             "[ \"${#present[@]}\" -ne 4 ]",
             "[ \"${#present[@]}\" -lt 4 ]",
         ),
-        ("[ -f \"$path\" ] && [ ! -L \"$path\" ]", "[ -f \"$path\" ]"),
+        ("if [ ! -f \"$path\" ] || [ -L \"$path\" ]; then", "if [ ! -f \"$path\" ]; then"),
         (
-            "[ -f \"$binary\" ] && [ -f \"$checksum\" ]",
-            "[ -f \"$binary\" ]",
+            "if [ ! -f \"$binary\" ] || [ ! -f \"$checksum\" ]; then",
+            "if [ ! -f \"$binary\" ]; then",
         ),
         (
             "[ \"$manifest\" = \"$digest  $asset\" ]",
