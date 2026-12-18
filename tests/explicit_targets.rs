@@ -6,8 +6,6 @@ use std::{
 
 #[path = "explicit_targets/query.rs"]
 mod query;
-#[path = "explicit_targets/remote.rs"]
-mod remote;
 
 struct Fixture {
     root: tempfile::TempDir,

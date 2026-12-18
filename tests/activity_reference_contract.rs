@@ -33,16 +33,11 @@ fn cli_record_show_preserves_reference_metadata() {
     assert!(fixture.b.is_dir());
     fixture.json(&["activity", "prepare", "--json"], true);
 
-    let recorded = fixture.json(
-        &[
-            "activity",
-            "record",
-            "--payload",
-            &payload.to_string(),
-            "--json",
-        ],
-        true,
-    );
+    let event = serde_json::from_value(payload.clone()).unwrap();
+    let recorded = ActivityStore::open(&fixture.database)
+        .unwrap()
+        .record(&event)
+        .unwrap();
     let shown = fixture.json(
         &[
             "activity",
@@ -53,7 +48,7 @@ fn cli_record_show_preserves_reference_metadata() {
         true,
     );
 
-    assert_eq!(recorded["activity_status"], "recorded");
+    assert_eq!(recorded, RecordOutcome::Recorded);
     assert_eq!(shown["events"][0]["detail"], payload["detail"]);
 }
 
@@ -94,24 +89,19 @@ fn legacy_persisted_event_remains_readable_and_duplicate_stable() {
 }
 
 #[test]
-fn cli_rejects_read_route_identity_mismatch() {
+fn store_rejects_read_route_identity_mismatch() {
     let fixture = Fixture::new();
     fixture.json(&["activity", "prepare", "--json"], true);
     let mut invalid = payload();
     invalid["detail"]["metadata"]["references"][0]["read"]["arguments"]["id"] = json!(8);
 
-    let output = fixture
-        .command(&[
-            "activity",
-            "record",
-            "--payload",
-            &invalid.to_string(),
-            "--json",
-        ])
-        .output()
-        .unwrap();
-
-    assert!(!output.status.success());
+    let event = serde_json::from_value(invalid).unwrap();
+    assert!(matches!(
+        ActivityStore::open(&fixture.database)
+            .unwrap()
+            .record(&event),
+        Err(memocap::activity::ActivityError::InvalidInput(_))
+    ));
 }
 
 #[test]

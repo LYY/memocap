@@ -36,7 +36,7 @@ fn readonly_missing_and_upgrade_paths_never_prepare_database() {
 }
 
 #[test]
-fn remote_and_help_do_not_access_local_or_require_token() {
+fn legacy_address_and_help_do_not_access_local_or_require_token() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("absent").join("memory.db");
     for variable in ["MEMOCAP_ADDR", "MEMOCAP_URL", "MEMOCAP_ADDRESS"] {
@@ -46,12 +46,14 @@ fn remote_and_help_do_not_access_local_or_require_token() {
                 .args(["organize", operation, "--json"])
                 .output()
                 .unwrap();
-            let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(receipt["error"]["code"], "unsupported_backend");
+            assert!(!output.status.success());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("legacy remote"), "{stderr}");
+            assert!(!stderr.contains("http://127.0.0.1:1"));
+            assert!(!path.parent().unwrap().exists());
         }
     }
     let help = command(&path)
-        .env("MEMOCAP_ADDR", "http://127.0.0.1:1")
         .args(["organize", "--help"])
         .output()
         .unwrap();

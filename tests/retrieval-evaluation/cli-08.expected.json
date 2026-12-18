@@ -1,0 +1,320 @@
+{
+  "formatVersion": 1,
+  "split": "tuning",
+  "queryMode": "raw",
+  "budget": {
+    "limit": 3,
+    "maxChars": 6000
+  },
+  "sourceCommit": "ad9b6a9d6ff27799fc6ec15a063916dafdfa0ecf",
+  "binarySha256": "f5f9cab7e1bab8530f5059546eb1ff9a086a22eae1f47cfef277b6b47e4f629a",
+  "packageVersion": "0.8.0",
+  "fixtureFreeze": {
+    "contract": "synthetic-v1-before-first-holdout",
+    "sha256": {
+      "ACCEPTANCE.md": "c3726da58f5c949c8452ed76ff4b2bca9544aa2767a520d79029e76901bfcb7c",
+      "capture.json": "04a15b9079b8118b01bb9d82a8e28579f64a0f03e084449f23d9aa8ded9f3f5f",
+      "corpus.json": "936448108abe6e56b163e21a2a306ca1f7e2b27f6f87834ea4d27be05e0ac860",
+      "tuning.queries.json": "54cd22db5e0c9dcd7106a1a15c4065f126305ca9a0010d77b4effece50f41f26",
+      "tuning.expected.json": "312756e0560551a788945e27e40be4ccc471f92e6e46389c8338514feb801aa1",
+      "holdout.queries.json": "d91e7eebc3bd4d8a5766b428c55a32cb878d64280782b39b3460db2a01a849ae",
+      "holdout.expected.json": "95a80bec68d4866b4b33ff446b41d41ffa1b9f5357506b27258744d674cb5208"
+    }
+  },
+  "cases": [
+    {
+      "id": "t-issue",
+      "status": "ok",
+      "queryTerms": [
+        "线上",
+        "issue",
+        "调查从哪里开始"
+      ],
+      "candidates": [
+        "issue-route"
+      ],
+      "returned": [
+        "issue-route"
+      ],
+      "complete": [
+        "issue-route"
+      ],
+      "truncated": false,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-issue-en",
+      "status": "ok",
+      "queryTerms": [
+        "Investigate",
+        "a",
+        "production",
+        "issue"
+      ],
+      "candidates": [
+        "issue-route",
+        "domain-route",
+        "alpha-route",
+        "scope-distractor-1",
+        "beta-conflict",
+        "long-tail"
+      ],
+      "returned": [
+        "issue-route",
+        "domain-route",
+        "alpha-route"
+      ],
+      "complete": [
+        "issue-route",
+        "domain-route",
+        "alpha-route"
+      ],
+      "truncated": true,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-alpha-cross",
+      "status": "ok",
+      "queryTerms": [
+        "把",
+        "Aster",
+        "服务发布到",
+        "alpha",
+        "环境"
+      ],
+      "candidates": [
+        "alpha-route",
+        "alpha-conflict",
+        "topic-local",
+        "beta-conflict",
+        "stale-route",
+        "unicode-tail"
+      ],
+      "returned": [
+        "alpha-route",
+        "alpha-conflict",
+        "topic-local"
+      ],
+      "complete": [
+        "alpha-route",
+        "alpha-conflict",
+        "topic-local"
+      ],
+      "truncated": true,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-alpha-local",
+      "status": "ok",
+      "queryTerms": [
+        "Aster",
+        "alpha",
+        "deployment"
+      ],
+      "candidates": [
+        "alpha-route",
+        "deployment-anchor",
+        "alpha-conflict",
+        "topic-local",
+        "beta-conflict",
+        "stale-route"
+      ],
+      "returned": [
+        "alpha-route",
+        "deployment-anchor",
+        "alpha-conflict"
+      ],
+      "complete": [
+        "alpha-route",
+        "deployment-anchor",
+        "alpha-conflict"
+      ],
+      "truncated": true,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-db-cn",
+      "status": "ok",
+      "queryTerms": [
+        "数据库迁移有什么要求"
+      ],
+      "candidates": [
+        "db-preservation"
+      ],
+      "returned": [
+        "db-preservation"
+      ],
+      "complete": [
+        "db-preservation"
+      ],
+      "truncated": false,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-db-control",
+      "status": "ok",
+      "queryTerms": [
+        "数据库变更必须保留用户数据"
+      ],
+      "candidates": [
+        "db-preservation"
+      ],
+      "returned": [
+        "db-preservation"
+      ],
+      "complete": [
+        "db-preservation"
+      ],
+      "truncated": false,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-late",
+      "status": "ok",
+      "queryTerms": [
+        "please",
+        "help",
+        "me",
+        "inspect",
+        "this",
+        "particular",
+        "synthetic",
+        "workload",
+        "after",
+        "checking",
+        "all",
+        "available",
+        "context",
+        "Deployment"
+      ],
+      "candidates": [
+        "deployment-anchor",
+        "long-tail",
+        "alpha-route",
+        "error-anchor",
+        "duplicate-two",
+        "duplicate-one",
+        "version-anchor",
+        "scope-distractor-1",
+        "beta-conflict",
+        "alpha-conflict",
+        "scope-distractor-2",
+        "origin-B-fact",
+        "relevant-global",
+        "scope-distractor-3",
+        "path-anchor",
+        "stale-route"
+      ],
+      "returned": [
+        "deployment-anchor"
+      ],
+      "complete": [
+        "deployment-anchor"
+      ],
+      "truncated": true,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-deployment-control",
+      "status": "ok",
+      "queryTerms": [
+        "Deployment"
+      ],
+      "candidates": [
+        "deployment-anchor",
+        "alpha-route"
+      ],
+      "returned": [
+        "deployment-anchor",
+        "alpha-route"
+      ],
+      "complete": [
+        "deployment-anchor",
+        "alpha-route"
+      ],
+      "truncated": false,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-error",
+      "status": "ok",
+      "queryTerms": [
+        "E_SYNTH_LOCK_73"
+      ],
+      "candidates": [
+        "error-anchor"
+      ],
+      "returned": [
+        "error-anchor"
+      ],
+      "complete": [
+        "error-anchor"
+      ],
+      "truncated": false,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-unknown-service",
+      "status": "ok",
+      "queryTerms": [
+        "Deploy",
+        "UnknownFinch",
+        "to",
+        "alpha"
+      ],
+      "candidates": [
+        "alpha-route",
+        "issue-route",
+        "alpha-conflict",
+        "topic-local",
+        "beta-conflict",
+        "stale-route"
+      ],
+      "returned": [
+        "alpha-route",
+        "issue-route",
+        "alpha-conflict"
+      ],
+      "complete": [
+        "alpha-route",
+        "issue-route",
+        "alpha-conflict"
+      ],
+      "truncated": true,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-shared",
+      "status": "ok",
+      "queryTerms": [
+        "Snapshot",
+        "rehearsal"
+      ],
+      "candidates": [
+        "domain-route"
+      ],
+      "returned": [
+        "domain-route"
+      ],
+      "complete": [
+        "domain-route"
+      ],
+      "truncated": false,
+      "selectorLeakage": []
+    },
+    {
+      "id": "t-noanswer",
+      "status": "empty",
+      "queryTerms": [
+        "quasar",
+        "marmalade",
+        "oceanography"
+      ],
+      "candidates": [],
+      "returned": [],
+      "complete": [],
+      "truncated": false,
+      "selectorLeakage": []
+    }
+  ]
+}

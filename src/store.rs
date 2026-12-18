@@ -66,7 +66,13 @@ impl std::fmt::Display for SimilarMemories {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "similar memories found; pass --force to insert anyway")?;
         for memory in &self.candidates {
-            writeln!(f, "#{} [{}] {}", memory.id, memory.kind, memory.content)?;
+            writeln!(
+                f,
+                "#{} [{}] {}",
+                memory.id,
+                memory.kind,
+                crate::credentials::mask(&memory.content)
+            )?;
         }
         Ok(())
     }
@@ -165,6 +171,13 @@ fn remember_in_transaction(
     let content = content.trim();
     if content.is_empty() {
         anyhow::bail!("memory content is empty");
+    }
+    if crate::credentials::contains(content)
+        || crate::credentials::contains(kind)
+        || crate::credentials::contains(tags)
+        || options.topic_key.is_some_and(crate::credentials::contains)
+    {
+        anyhow::bail!("memory contains an obvious credential; remove it before saving");
     }
     let now: DateTime<Utc> = Utc::now();
     let stamp = now.to_rfc3339();

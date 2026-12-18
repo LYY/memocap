@@ -116,9 +116,10 @@ fn cross_placement_merge_is_rejected_and_configured_remote_never_falls_back() {
             .args(["organize", "maintain", "--json"])
             .output()
             .unwrap();
-        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(!output.status.success());
-        assert_eq!(receipt["error"]["code"], "unsupported_backend");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("legacy remote"), "{stderr}");
+        assert!(!stderr.contains("http://127.0.0.1:1"));
     }
     assert_eq!(fixture.history(&receipt), json!([]));
 }

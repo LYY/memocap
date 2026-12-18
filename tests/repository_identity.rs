@@ -1,11 +1,9 @@
-use memocap::{server, store};
+use memocap::{activity::ActivityBackend, operation, store};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
 #[path = "support/observable.rs"]
 mod observable;
-#[path = "repository_identity/remote.rs"]
-mod remote;
 #[path = "repository_identity/targets.rs"]
 mod targets;
 #[path = "repository_identity/transfers.rs"]
@@ -30,14 +28,19 @@ fn remember(id: Option<i64>) -> Value {
         "tags":"identity","topic":null,"force":true,"id":id,"placement":null})
 }
 
+fn execute_raw(path: &std::path::Path, input: &Value) -> Value {
+    let request: operation::Request = serde_json::from_value(input.clone()).unwrap();
+    serde_json::to_value(operation::execute(path, &request, ActivityBackend::Local)).unwrap()
+}
+
 fn execute(path: &std::path::Path, input: &Value) -> Value {
-    let (status, body) = server::dispatch("POST", "/v1/receipt", true, &input.to_string(), path);
-    assert_eq!(status, 200, "{body}");
-    serde_json::from_str(&body).unwrap()
+    let receipt = execute_raw(path, input);
+    assert!(receipt["error"].is_null(), "{receipt}");
+    receipt
 }
 
 #[test]
-fn remote_identity_is_atomic_and_executor_assigns_origin() {
+fn local_identity_is_atomic_and_executor_assigns_origin() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("core.db");
@@ -57,7 +60,7 @@ fn remote_identity_is_atomic_and_executor_assigns_origin() {
     );
     assert_eq!(
         receipt["repository_context"][REPO]["identity"]["origin"],
-        "client_reported"
+        "local"
     );
     assert_eq!(
         receipt["repository_context"][REPO]["locations"][0]["canonical_path"],
@@ -87,9 +90,9 @@ fn identity_failure_rolls_back_insert_and_overwrite() {
             descriptor("project", None),
         );
         // When
-        let (status, _) = server::dispatch("POST", "/v1/receipt", true, &input.to_string(), &path);
+        let receipt = execute_raw(&path, &input);
         // Then
-        assert_eq!(status, 400);
+        assert!(!receipt["error"].is_null(), "{receipt}");
         assert_eq!(
             connection
                 .query_row("SELECT content FROM memories WHERE id=?1", [id], |row| {

@@ -2,7 +2,7 @@ use crate::{ActivityCommand, Command};
 use anyhow::{bail, Result};
 use memocap::{
     activity::ActivityBackend,
-    config::{self, Target},
+    config,
     operation::{self, Caller, Command as Action, Request},
     receipt::Receipt,
     scope::PlacementId,
@@ -15,9 +15,6 @@ pub(super) fn run(command: Command, options: &crate::Cli) -> Result<()> {
     let caller = options.caller_json.clone().unwrap_or_default();
     let mut failure = Receipt::new("command");
     failure.caller = caller.clone();
-    if config::configured_address().is_some() {
-        failure.backend = "remote".into();
-    }
     let execution = prepare(command, options, caller).and_then(|request| {
         failure.operation = request.command.name().into();
         failure.targets = request.targets.clone();
@@ -27,21 +24,20 @@ pub(super) fn run(command: Command, options: &crate::Cli) -> Result<()> {
             receipt.caller = request.caller;
             return Ok(receipt);
         }
-        match config::resolve_target()? {
-            Target::Local { database } => Ok(operation::execute(
-                &database,
-                &request,
-                ActivityBackend::Local,
-            )),
-            Target::Remote { address, token } => {
-                memocap::remote::execute_receipt(&address, &token, &request)
-            }
-        }
+        let database = config::resolve_target()?;
+        Ok(operation::execute(
+            &database,
+            &request,
+            ActivityBackend::Local,
+        ))
     });
     let receipt = match execution {
         Ok(receipt) => receipt,
         Err(error) => {
-            failure.fail("operation_failed", error.to_string());
+            failure.fail(
+                "operation_failed",
+                memocap::credentials::mask(&error.to_string()),
+            );
             failure
         }
     };
@@ -66,9 +62,6 @@ pub(super) fn run(command: Command, options: &crate::Cli) -> Result<()> {
 }
 
 fn prepare(command: Command, options: &crate::Cli, caller: Caller) -> Result<Request> {
-    if matches!(command, Command::Serve { .. } | Command::Ui) {
-        bail!("--json is unsupported for ui and serve");
-    }
     let targets = super::targets::resolve(&command, options)?;
     if targets.len() > 1
         && !matches!(
@@ -76,9 +69,6 @@ fn prepare(command: Command, options: &crate::Cli, caller: Caller) -> Result<Req
             Command::Recall { .. }
                 | Command::Scope {
                     command: crate::ScopeCommand::Resolve
-                }
-                | Command::Activity {
-                    command: ActivityCommand::Record { .. }
                 }
         )
     {
@@ -160,20 +150,12 @@ fn prepare(command: Command, options: &crate::Cli, caller: Caller) -> Result<Req
                 filter_operation: operation,
             },
             ActivityCommand::Show { id } => Action::ActivityShow { id },
-            ActivityCommand::Record { payload } => Action::ActivityRecord {
-                event: Box::new(serde_json::from_str(&payload)?),
-            },
             ActivityCommand::Prepare => Action::ActivityPrepare,
         },
         Command::Scope { command } => scope::action(command)?,
-        Command::Serve { .. } | Command::Ui | Command::Organize { .. } => {
+        Command::Organize { .. } => {
             bail!("command requires dedicated dispatch")
         }
-        Command::Operation {
-            command: crate::OperationCommand::Status { recovery },
-        } => Action::OperationStatus {
-            recovery: recovery.to_string(),
-        },
     };
     let receipt = Receipt::new(command.name());
     Ok(Request {

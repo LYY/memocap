@@ -2,9 +2,7 @@ use anyhow::{ensure, Result};
 use memocap::{receipt::Target, scope};
 
 pub(super) fn resolve(command: &crate::Command, options: &crate::Cli) -> Result<Vec<Target>> {
-    let targets = if let Some(json) = &options.targets_json {
-        serde_json::from_str::<Vec<Target>>(json)?
-    } else if !options.repository_id.is_empty() {
+    let targets = if !options.repository_id.is_empty() {
         options
             .repository_id
             .iter()

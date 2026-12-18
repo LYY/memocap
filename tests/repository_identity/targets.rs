@@ -85,24 +85,31 @@ fn frozen_target_keeps_identity_after_path_disappears() {
         ],
         true,
     );
-    let targets = resolved["targets"].to_string();
+    let targets = resolved["targets"].clone();
     let repository = resolved["targets"][0]["repository_id"].as_str().unwrap();
     std::fs::remove_dir(&fixture.b).unwrap();
     // When
-    let saved = fixture.json(
-        &[
-            "--json",
-            "--targets-json",
-            &targets,
-            "remember",
-            "frozen memory",
-        ],
-        true,
+    let input = json!({
+        "operation_id": "00000000-0000-0000-0000-000000000711",
+        "targets": targets,
+        "command": remember(None),
+        "caller": {"actor":"cli","session_id":null,"message_id":null}
+    });
+    let input = serde_json::from_value(input).unwrap();
+    let saved = memocap::operation::execute(
+        &fixture.database,
+        &input,
+        memocap::activity::ActivityBackend::Local,
     );
+    assert!(saved.succeeded(), "{:?}", saved.error);
+    let saved = serde_json::to_value(saved).unwrap();
     let read = fixture.json(&["--json", "--repository-id", repository, "list"], true);
     // Then
     assert_eq!(saved["targets"][0]["repository_id"], repository);
-    assert_eq!(read["results"][0]["memory"]["content"], "frozen memory");
+    assert_eq!(
+        read["results"][0]["memory"]["content"],
+        "durable identity memory"
+    );
     assert_eq!(
         read["repository_context"][repository]["identity"]["display_name"],
         "b"

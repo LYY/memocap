@@ -168,6 +168,34 @@ fn copy_memory(transaction: &Transaction<'_>, request: &CopyMoveRequest) -> Resu
         super::super::placement_parts(&request.to);
     let (source_kind, source_repository, source_domain) =
         super::super::placement_parts(&request.from);
+    let source: Option<(String, String, String, String)> = transaction
+        .query_row(
+            "SELECT content, kind, tags, topic_key
+             FROM memories
+             WHERE id = ?1 AND placement_kind = ?2
+               AND repository_id IS ?3 AND domain_id IS ?4",
+            params![
+                request.memory_id,
+                source_kind,
+                source_repository,
+                source_domain,
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((content, kind, tags, topic_key)) = source else {
+        bail!(
+            "memory #{} not found in source placement",
+            request.memory_id
+        );
+    };
+    if crate::credentials::contains(&content)
+        || crate::credentials::contains(&kind)
+        || crate::credentials::contains(&tags)
+        || crate::credentials::contains(&topic_key)
+    {
+        bail!("memory contains an obvious credential; remove it before saving");
+    }
     let copied = transaction.execute(
         "INSERT INTO memories (
              content, kind, tags, created_at, updated_at, scope, topic_key,

@@ -65,8 +65,10 @@ impl ActivityStore {
     }
 
     pub fn record(&mut self, event: &ActivityEvent) -> Result<RecordOutcome> {
-        let started_at_ms = validation::event(event)?;
-        let encoded = serde_json::to_string(event)?;
+        let mut event = event.clone();
+        crate::credentials::redact_query_terms(&mut event);
+        let started_at_ms = validation::event(&event)?;
+        let encoded = serde_json::to_string(&event)?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

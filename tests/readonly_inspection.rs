@@ -1,4 +1,4 @@
-use memocap::{activity, inspection, scope::RepositoryId, store};
+use memocap::{activity, inspection, scope, scope::RepositoryId, store};
 use rusqlite::{types::Value, Connection, OpenFlags};
 use std::path::Path;
 
@@ -212,4 +212,130 @@ fn missing_main_does_not_create_parent_directories() {
     assert!(!path.parent().unwrap().exists());
     assert!(activity::ActivityStore::open_readonly(&path).is_err());
     assert!(!path.parent().unwrap().exists());
+}
+
+#[test]
+fn historical_activity_text_and_json_display_preserve_raw_storage() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let path = root.path().join("core.db");
+    let repository: RepositoryId = format!("repository:{}", "6".repeat(64)).parse().unwrap();
+    {
+        let writer = store::open(&path).unwrap();
+        remember(&writer, &repository, "history display baseline");
+    }
+    let secret = "legacy-token-876543";
+    let operation: scope::OperationId = "00000000-0000-0000-0000-000000000902".parse().unwrap();
+    let event = activity::ActivityEvent {
+        operation_id: operation.clone(),
+        related_operation_id: None,
+        started_at: chrono::Utc::now().to_rfc3339(),
+        elapsed_ms: 0,
+        context: activity::ActivityContext {
+            repository_ids: vec![repository.clone()],
+            session_id: None,
+            message_id: Some(format!("Bearer {secret}")),
+            actor: "password=legacy-actor-secret".into(),
+            backend: activity::ActivityBackend::Local,
+            origin: activity::ActivityOrigin::Cli,
+        },
+        detail: activity::ActivityDetail::Recall(activity::RecallActivity {
+            status: activity::RecallStatus::Empty,
+            searched_placements: vec![],
+            query_terms: vec!["Authorization:".into(), format!("DB_PASSWORD={secret}")],
+            matched_ids: vec![],
+            returned_ids: vec![],
+        }),
+        receipt: Some(activity::ReceiptDetails {
+            truncated: false,
+            result_limit: Some(3),
+            max_chars: Some(6000),
+            error_code: Some("ERR_AUTH_401".into()),
+        }),
+    };
+    let raw = serde_json::to_string(&event).unwrap();
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO activity_events(operation_id,phase,category,started_at_ms,recorded_at,event_json) VALUES (?1,'recall','read',?2,?3,?4)",
+            rusqlite::params![
+                operation.as_str(),
+                chrono::Utc::now().timestamp_millis(),
+                chrono::Utc::now().to_rfc3339(),
+                raw
+            ],
+        )
+        .unwrap();
+    let before = logical_state(&connection);
+    let raw_before = connection
+        .query_row(
+            "SELECT event_json FROM activity_events WHERE operation_id=?1",
+            [operation.as_str()],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    drop(connection);
+    let bytes = std::fs::read(&path).unwrap();
+
+    let run = |arguments: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_memocap"))
+            .args(arguments)
+            .current_dir(&work)
+            .env("MEMOCAP_DB", &path)
+            .env("MEMOCAP_HOME", root.path())
+            .env_remove("MEMOCAP_ADDR")
+            .env_remove("MEMOCAP_URL")
+            .env_remove("MEMOCAP_ADDRESS")
+            .env_remove("MEMOCAP_TOKEN")
+            .output()
+            .unwrap()
+    };
+    let list_text = run(&["activity", "list"]);
+    assert!(list_text.status.success());
+    assert!(!String::from_utf8_lossy(&list_text.stdout).contains(secret));
+    let list_json = run(&["activity", "list", "--json"]);
+    assert!(list_json.status.success());
+    let list_serialized = String::from_utf8_lossy(&list_json.stdout).into_owned();
+    assert!(!list_serialized.contains(secret));
+    assert!(!list_serialized.contains("legacy-actor-secret"));
+    let list_value: serde_json::Value = serde_json::from_str(&list_serialized).unwrap();
+    assert_eq!(list_value["status"], "ok");
+    assert_eq!(list_value["events"][0]["context"]["actor"], "[redacted]");
+    assert_eq!(
+        list_value["events"][0]["detail"]["metadata"]["query_terms"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        list_value["events"][0]["receipt"]["error_code"],
+        "ERR_AUTH_401"
+    );
+
+    let show_text = run(&["activity", "show", operation.as_str()]);
+    assert!(show_text.status.success());
+    let show_stdout = String::from_utf8_lossy(&show_text.stdout);
+    assert!(!show_stdout.contains(secret));
+    assert!(show_stdout.contains("history: retained"));
+    let show_json = run(&["activity", "show", operation.as_str(), "--json"]);
+    assert!(show_json.status.success());
+    let show_serialized = String::from_utf8_lossy(&show_json.stdout).into_owned();
+    assert!(!show_serialized.contains(secret));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&show_serialized).unwrap()["events"][0]["detail"]
+            ["metadata"]["query_terms"],
+        serde_json::json!([])
+    );
+
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(logical_state(&connection), before);
+    let raw_after = connection
+        .query_row(
+            "SELECT event_json FROM activity_events WHERE operation_id=?1",
+            [operation.as_str()],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    assert_eq!(raw_after, raw_before);
+    drop(connection);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }

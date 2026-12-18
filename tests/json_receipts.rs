@@ -207,3 +207,378 @@ fn recall_receipt_rejects_out_of_sqlite_range_limit_after_recording_matches() {
         "memory limit exceeds SQLite range"
     );
 }
+
+#[test]
+fn credential_query_omits_receipt_and_activity_query_terms() {
+    let f = Fixture::new();
+    let ordinary = f.json(
+        &["recall", "UID-4821 ERR_AUTH_401 PR-77 Trace-123", "--json"],
+        true,
+    );
+    assert_eq!(
+        ordinary["query_terms"],
+        serde_json::json!(["UID-4821", "ERR_AUTH_401", "PR-77", "Trace-123"])
+    );
+
+    let secret = "query-secret-654321";
+    let credential = f.json(&["recall", &format!("Bearer {secret}"), "--json"], true);
+    assert_eq!(credential["query_terms"], serde_json::json!([]));
+    assert!(!serde_json::to_string(&credential).unwrap().contains(secret));
+
+    let activity = f.json(&["activity", "list", "--json"], true);
+    let events = activity["events"].as_array().unwrap();
+    let recalls = events
+        .iter()
+        .filter(|event| event["detail"]["phase"] == "recall")
+        .collect::<Vec<_>>();
+    assert_eq!(recalls.len(), 2);
+    let terms = recalls
+        .iter()
+        .map(|event| event["detail"]["metadata"]["query_terms"].clone())
+        .collect::<Vec<_>>();
+    assert!(terms.contains(&serde_json::json!([])));
+    assert!(terms.contains(&serde_json::json!([
+        "UID-4821",
+        "ERR_AUTH_401",
+        "PR-77",
+        "Trace-123"
+    ])));
+
+    let connection = rusqlite::Connection::open(&f.database).unwrap();
+    let stored = connection
+        .prepare("SELECT event_json FROM activity_events WHERE phase='recall'")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(!stored.iter().any(|json| json.contains(secret)));
+}
+
+#[test]
+fn historical_activity_display_masks_credentials_without_rewriting_storage() {
+    let f = Fixture::new();
+    let saved = f.json(&["remember", "history baseline", "--force", "--json"], true);
+    let repository = saved["targets"][0]["repository_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let secret = "legacy-token-998877";
+    let operation = "00000000-0000-0000-0000-000000000901";
+    let started = chrono::Utc::now().to_rfc3339();
+    let event = serde_json::json!({
+        "operation_id": operation,
+        "started_at": started,
+        "elapsed_ms": 0,
+        "context": {
+            "repository_ids": [repository],
+            "session_id": null,
+            "message_id": format!("Bearer {secret}"),
+            "actor": "password=legacy-actor-secret",
+            "backend": "local",
+            "origin": "cli"
+        },
+        "detail": {
+            "phase": "recall",
+            "metadata": {
+                "status": "empty",
+                "searched_placements": [],
+                "query_terms": ["Authorization:", format!("DB_PASSWORD={secret}")],
+                "matched_ids": [],
+                "returned_ids": []
+            }
+        },
+        "receipt": {
+            "truncated": false,
+            "result_limit": 3,
+            "max_chars": 6000,
+            "error_code": "ERR_AUTH_401"
+        }
+    });
+    let connection = rusqlite::Connection::open(&f.database).unwrap();
+    connection
+        .execute(
+            "INSERT INTO activity_events(operation_id,phase,category,started_at_ms,recorded_at,event_json) VALUES (?1,'recall','read',?2,?3,?4)",
+            rusqlite::params![
+                operation,
+                chrono::Utc::now().timestamp_millis(),
+                started,
+                event.to_string()
+            ],
+        )
+        .unwrap();
+    let raw_before = connection
+        .query_row(
+            "SELECT event_json FROM activity_events WHERE operation_id=?1",
+            [operation],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    drop(connection);
+
+    let json_output = f.json(&["activity", "list", "--json"], true);
+    assert_eq!(json_output["status"], "ok");
+    let serialized = serde_json::to_string(&json_output).unwrap();
+    assert!(!serialized.contains(secret));
+    assert!(!serialized.contains("legacy-actor-secret"));
+    let row = json_output["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["operation_id"] == operation)
+        .unwrap();
+    assert_eq!(row["context"]["actor"], "[redacted]");
+    assert_eq!(row["context"]["message_id"], "[redacted]");
+    assert_eq!(
+        row["detail"]["metadata"]["query_terms"],
+        serde_json::json!([])
+    );
+    assert_eq!(row["receipt"]["error_code"], "ERR_AUTH_401");
+
+    let shown = f.json(&["activity", "show", operation, "--json"], true);
+    let shown_serialized = serde_json::to_string(&shown).unwrap();
+    assert!(!shown_serialized.contains(secret));
+    assert_eq!(
+        shown["events"][0]["detail"]["metadata"]["query_terms"],
+        serde_json::json!([])
+    );
+
+    let text = f.command(&["activity", "list"]).output().unwrap();
+    assert!(
+        text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(!stdout.contains(secret));
+    assert!(!stdout.contains("legacy-actor-secret"));
+    assert!(stdout.contains(operation));
+
+    let text_show = f
+        .command(&["activity", "show", operation])
+        .output()
+        .unwrap();
+    assert!(text_show.status.success());
+    let stdout_show = String::from_utf8_lossy(&text_show.stdout);
+    assert!(!stdout_show.contains(secret));
+    assert!(stdout_show.contains("history: retained"));
+
+    let connection = rusqlite::Connection::open(&f.database).unwrap();
+    let raw_after = connection
+        .query_row(
+            "SELECT event_json FROM activity_events WHERE operation_id=?1",
+            [operation],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    assert_eq!(raw_after, raw_before);
+}
+
+#[test]
+fn prefixed_query_omits_all_matching_receipt_and_activity_query_terms() {
+    let f = Fixture::new();
+    let saved = f.json(
+        &["remember", "mixed marker UID-4821", "--force", "--json"],
+        true,
+    );
+    let id = saved["returned_ids"][0].clone();
+    let secret = "json-query-secret-321";
+    let query = format!("mixed marker DB_PASSWORD={secret}");
+    let receipt = f.json(&["recall", &query, "--match", "any", "--json"], true);
+    assert_eq!(receipt["query_terms"], serde_json::json!([]));
+    assert!(receipt["matched_ids"].as_array().unwrap().contains(&id));
+    assert!(receipt["returned_ids"].as_array().unwrap().contains(&id));
+    assert!(!serde_json::to_string(&receipt).unwrap().contains(secret));
+
+    let activity = f.json(&["activity", "list", "--json"], true);
+    assert!(!serde_json::to_string(&activity).unwrap().contains(secret));
+    let recalls = activity["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["detail"]["phase"] == "recall")
+        .collect::<Vec<_>>();
+    assert!(!recalls.is_empty());
+    for recall in recalls {
+        assert_eq!(
+            recall["detail"]["metadata"]["query_terms"],
+            serde_json::json!([])
+        );
+    }
+    let connection = rusqlite::Connection::open(&f.database).unwrap();
+    let stored = connection
+        .prepare("SELECT event_json FROM activity_events WHERE phase='recall'")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(!stored.iter().any(|json| json.contains(secret)));
+}
+
+#[test]
+fn legacy_credential_copy_is_rejected_and_move_preserves_historical_content() {
+    let f = Fixture::new();
+    f.json(&["remember", "safe baseline", "--force", "--json"], true);
+    let secret = "legacy-copy-secret-888";
+    let legacy_content = format!("DB_PASSWORD={secret}");
+    let connection = rusqlite::Connection::open(&f.database).unwrap();
+    connection
+        .execute(
+            "INSERT INTO memories(content,created_at,updated_at) VALUES(?1,'created','updated')",
+            [&legacy_content],
+        )
+        .unwrap();
+    let legacy_id = connection.last_insert_rowid();
+    drop(connection);
+    f.json(&["scope", "domain", "create", "legacy", "--json"], true);
+    f.json(&["scope", "domain", "attach", "legacy", "--json"], true);
+
+    let text_copy = f
+        .command(&[
+            "scope",
+            "copy",
+            "--id",
+            &legacy_id.to_string(),
+            "--from",
+            "universal",
+            "--to",
+            "domain:legacy",
+        ])
+        .output()
+        .unwrap();
+    assert!(!text_copy.status.success());
+    assert!(String::from_utf8_lossy(&text_copy.stderr).contains("obvious credential"));
+    assert!(!String::from_utf8_lossy(&text_copy.stderr).contains(secret));
+
+    let json_copy = f
+        .command(&[
+            "scope",
+            "copy",
+            "--id",
+            &legacy_id.to_string(),
+            "--from",
+            "universal",
+            "--to",
+            "domain:legacy",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!json_copy.status.success());
+    let stdout = String::from_utf8_lossy(&json_copy.stdout);
+    let stderr = String::from_utf8_lossy(&json_copy.stderr);
+    assert!(!stdout.contains(secret));
+    assert!(!stderr.contains(secret));
+    let receipt: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(receipt["status"], "failed");
+    assert!(receipt["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("obvious credential"));
+
+    let connection = rusqlite::Connection::open(&f.database).unwrap();
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM memories", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT content FROM memories WHERE id=?1",
+                [legacy_id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap(),
+        legacy_content
+    );
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM operation_ledger", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(connection);
+
+    let moved = f.json(
+        &[
+            "scope",
+            "move",
+            "--id",
+            &legacy_id.to_string(),
+            "--from",
+            "universal",
+            "--to",
+            "domain:legacy",
+            "--yes",
+            "--json",
+        ],
+        true,
+    );
+    assert!(moved["error"].is_null());
+    let connection = rusqlite::Connection::open(&f.database).unwrap();
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT content FROM memories WHERE id=?1",
+                [legacy_id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap(),
+        legacy_content
+    );
+    drop(connection);
+
+    let copy_after_move = f.json(
+        &[
+            "scope",
+            "copy",
+            "--id",
+            &legacy_id.to_string(),
+            "--from",
+            "domain:legacy",
+            "--to",
+            "universal",
+            "--json",
+        ],
+        false,
+    );
+    assert!(copy_after_move["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("obvious credential"));
+    assert!(!serde_json::to_string(&copy_after_move)
+        .unwrap()
+        .contains(secret));
+
+    let safe = f.json(&["remember", "safe copy source", "--force", "--json"], true);
+    let safe_id = safe["returned_ids"][0].clone();
+    let note_secret = "note-secret-444";
+    let note_copy = f.json(
+        &[
+            "scope",
+            "copy",
+            "--id",
+            &safe_id.to_string(),
+            "--from",
+            "universal",
+            "--to",
+            "domain:legacy",
+            "--note",
+            &format!("DB_PASSWORD={note_secret}"),
+            "--json",
+        ],
+        false,
+    );
+    assert!(note_copy["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("obvious credential"));
+    assert!(!serde_json::to_string(&note_copy)
+        .unwrap()
+        .contains(note_secret));
+}

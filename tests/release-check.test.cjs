@@ -16,11 +16,8 @@ function writeFixture(context, overrides = {}) {
   context.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   fs.mkdirSync(bin);
 
-  const version = overrides.version ?? "0.1.0";
-  const cargoVersion = overrides.cargoVersion ?? version;
-  const lockVersion = overrides.lockVersion ?? cargoVersion;
-  const repository = overrides.repository ?? "https://github.com/LYY/memocap.git";
-  const packageName = overrides.packageName ?? "@lyy-gh/memocap";
+  const cargoVersion = overrides.cargoVersion ?? "0.1.0";
+  const lockVersion = overrides.lockVersion ?? "0.1.0";
   const cargoName = overrides.cargoName ?? "memocap";
   const cargoRepository = overrides.cargoRepository ?? "https://github.com/LYY/memocap";
   const metadata = {
@@ -34,14 +31,16 @@ function writeFixture(context, overrides = {}) {
     workspace_members: ["memocap 0.1.0 (path+file:///fixture)"],
   };
 
-  fs.writeFileSync(
-    path.join(root, "package.json"),
-    JSON.stringify({ name: packageName, version, repository }),
-  );
-  fs.writeFileSync(
-    path.join(root, "Cargo.toml"),
-    `[package]\nname = "${cargoName}"\nversion = "${cargoVersion}"\nrepository = "${cargoRepository}"\n`,
-  );
+  if (overrides.packageJson !== false) {
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        name: "@lyy-gh/memocap",
+        version: "9.9.9",
+        repository: "https://github.com/other/memocap.git",
+      }),
+    );
+  }
   fs.writeFileSync(
     path.join(root, "Cargo.lock"),
     `version = 3\n\n[[package]]\nname = "memocap"\nversion = "${lockVersion}"\n`,
@@ -56,6 +55,10 @@ fs.writeFileSync(process.env.RELEASE_CHECK_CARGO_ARGUMENTS, JSON.stringify(argum
 if (JSON.stringify(arguments_) !== JSON.stringify(["metadata", "--locked", "--no-deps", "--format-version", "1"])) {
   process.stderr.write("unexpected cargo metadata arguments\\n");
   process.exit(1);
+}
+if (process.env.RELEASE_CHECK_CARGO_FAILURE === "1") {
+  process.stderr.write("cargo metadata failed\\n");
+  process.exit(7);
 }
 process.stdout.write(process.env.RELEASE_CHECK_METADATA);
 `,
@@ -72,7 +75,7 @@ process.stdout.write(process.env.RELEASE_CHECK_METADATA);
   return { cargoArguments, root, metadata };
 }
 
-function runCheck(fixture, tag) {
+function runCheck(fixture, tag, extraEnvironment = {}) {
   return spawnSync(process.execPath, [checkerPath, "--root", fixture.root], {
     encoding: "utf8",
     env: {
@@ -81,11 +84,12 @@ function runCheck(fixture, tag) {
       RELEASE_CHECK_CARGO_ARGUMENTS: fixture.cargoArguments,
       RELEASE_CHECK_METADATA: JSON.stringify(fixture.metadata),
       RELEASE_TAG: tag,
+      ...extraEnvironment,
     },
   });
 }
 
-test("accepts synchronized v0.1.0 release metadata", (context) => {
+test("accepts Cargo tag identity without reading package.json", (context) => {
   // Given
   const fixture = writeFixture(context);
 
@@ -94,13 +98,25 @@ test("accepts synchronized v0.1.0 release metadata", (context) => {
 
   // Then
   assert.equal(execution.status, 0, execution.stderr);
+  assert.match(execution.stdout, /release check passed for v0\.1\.0/);
   assert.deepEqual(
     JSON.parse(fs.readFileSync(fixture.cargoArguments, "utf8")),
     ["metadata", "--locked", "--no-deps", "--format-version", "1"],
   );
 });
 
-test("rejects malformed release tag", (context) => {
+test("accepts Cargo tag identity when package.json is absent", (context) => {
+  // Given
+  const fixture = writeFixture(context, { packageJson: false });
+
+  // When
+  const execution = runCheck(fixture, "v0.1.0");
+
+  // Then
+  assert.equal(execution.status, 0, execution.stderr);
+});
+
+test("rejects malformed release tag before invoking Cargo", (context) => {
   // Given
   const fixture = writeFixture(context);
 
@@ -110,9 +126,10 @@ test("rejects malformed release tag", (context) => {
   // Then
   assert.notEqual(execution.status, 0);
   assert.match(execution.stderr, /RELEASE_TAG/);
+  assert.equal(fs.existsSync(fixture.cargoArguments), false);
 });
 
-test("rejects release tag that differs from package version", (context) => {
+test("rejects release tag that differs from Cargo metadata version", (context) => {
   // Given
   const fixture = writeFixture(context);
 
@@ -121,7 +138,7 @@ test("rejects release tag that differs from package version", (context) => {
 
   // Then
   assert.notEqual(execution.status, 0);
-  assert.match(execution.stderr, /RELEASE_TAG/);
+  assert.match(execution.stderr, /Cargo metadata version/);
 });
 
 test("rejects Cargo.lock version mismatch", (context) => {
@@ -133,31 +150,19 @@ test("rejects Cargo.lock version mismatch", (context) => {
 
   // Then
   assert.notEqual(execution.status, 0);
-  assert.match(execution.stderr, /Cargo.lock/);
+  assert.match(execution.stderr, /Cargo\.lock/);
 });
 
-test("rejects package identity outside the LYY scope", (context) => {
+test("rejects Cargo metadata without one memocap package", (context) => {
   // Given
-  const fixture = writeFixture(context, { packageName: "memocap" });
+  const fixture = writeFixture(context, { cargoName: "other" });
 
   // When
   const execution = runCheck(fixture, "v0.1.0");
 
   // Then
   assert.notEqual(execution.status, 0);
-  assert.match(execution.stderr, /package name/);
-});
-
-test("rejects package repository outside LYY", (context) => {
-  // Given
-  const fixture = writeFixture(context, { repository: "https://github.com/other/memocap.git" });
-
-  // When
-  const execution = runCheck(fixture, "v0.1.0");
-
-  // Then
-  assert.notEqual(execution.status, 0);
-  assert.match(execution.stderr, /package\.json repository/);
+  assert.match(execution.stderr, /one memocap package/);
 });
 
 test("rejects Cargo repository outside LYY", (context) => {
@@ -172,9 +177,9 @@ test("rejects Cargo repository outside LYY", (context) => {
   assert.match(execution.stderr, /Cargo metadata repository/);
 });
 
-test("rejects Cargo metadata version mismatch", (context) => {
+test("rejects invalid Cargo metadata version", (context) => {
   // Given
-  const fixture = writeFixture(context, { cargoVersion: "0.1.1" });
+  const fixture = writeFixture(context, { cargoVersion: "0.1" });
 
   // When
   const execution = runCheck(fixture, "v0.1.0");
@@ -182,4 +187,16 @@ test("rejects Cargo metadata version mismatch", (context) => {
   // Then
   assert.notEqual(execution.status, 0);
   assert.match(execution.stderr, /Cargo metadata version/);
+});
+
+test("rejects failed Cargo metadata command", (context) => {
+  // Given
+  const fixture = writeFixture(context);
+
+  // When
+  const execution = runCheck(fixture, "v0.1.0", { RELEASE_CHECK_CARGO_FAILURE: "1" });
+
+  // Then
+  assert.notEqual(execution.status, 0);
+  assert.match(execution.stderr, /cargo metadata failed/);
 });
