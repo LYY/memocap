@@ -138,18 +138,51 @@ pub(crate) fn budget_targeted_memories(
     limit: usize,
     max_chars: Option<usize>,
 ) -> Result<()> {
+    budget_targeted_memories_with_policy(memories, limit, max_chars, false)
+}
+
+pub(crate) fn budget_targeted_memories_strict(
+    memories: &mut Vec<TargetedMemory>,
+    limit: usize,
+    max_chars: Option<usize>,
+) -> Result<()> {
+    budget_targeted_memories_with_policy(memories, limit, max_chars, true)
+}
+
+fn budget_targeted_memories_with_policy(
+    memories: &mut Vec<TargetedMemory>,
+    limit: usize,
+    max_chars: Option<usize>,
+    retain_first_oversized: bool,
+) -> Result<()> {
     sqlite_limit(limit)?;
     memories.truncate(limit);
     if let Some(max_chars) = max_chars {
-        let mut total = 0usize;
-        let keep = memories
-            .iter()
-            .enumerate()
-            .take_while(|(index, entry)| {
-                total = total.saturating_add(entry.memory.content.chars().count());
-                *index == 0 || total <= max_chars
-            })
-            .count();
+        let keep = if retain_first_oversized {
+            let mut total = 0usize;
+            memories
+                .iter()
+                .take_while(|entry| {
+                    let next = total.saturating_add(entry.memory.content.chars().count());
+                    if next > max_chars {
+                        false
+                    } else {
+                        total = next;
+                        true
+                    }
+                })
+                .count()
+        } else {
+            let mut total = 0usize;
+            memories
+                .iter()
+                .enumerate()
+                .take_while(|(index, entry)| {
+                    total = total.saturating_add(entry.memory.content.chars().count());
+                    *index == 0 || total <= max_chars
+                })
+                .count()
+        };
         memories.truncate(keep);
     }
     Ok(())

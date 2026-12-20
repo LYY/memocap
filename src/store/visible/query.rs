@@ -60,6 +60,59 @@ pub(super) fn listed_memories(
         .map_err(Into::into)
 }
 
+pub(crate) fn listed_memories_page(
+    connection: &Connection,
+    placement: Option<&PlacementId>,
+    kind: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<Memory>> {
+    let limit =
+        i64::try_from(limit).map_err(|_| anyhow::anyhow!("memory limit exceeds SQLite range"))?;
+    let offset =
+        i64::try_from(offset).map_err(|_| anyhow::anyhow!("memory offset exceeds SQLite range"))?;
+    let mut statement = if placement.is_some() {
+        connection.prepare(
+            "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
+                    placement_kind, repository_id, domain_id
+             FROM memories
+             WHERE placement_kind = ?1
+               AND repository_id IS ?2
+               AND domain_id IS ?3
+               AND (?4 = '' OR kind = ?4)
+             ORDER BY updated_at DESC, id DESC
+             LIMIT ?5 OFFSET ?6",
+        )?
+    } else {
+        connection.prepare(
+            "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
+                    placement_kind, repository_id, domain_id
+             FROM memories
+             WHERE (?1 = '' OR kind = ?1)
+             ORDER BY updated_at DESC, id DESC
+             LIMIT ?2 OFFSET ?3",
+        )?
+    };
+    let rows = if let Some(placement) = placement {
+        let (kind_name, repository_id, domain_id) = placement_parts(placement);
+        statement.query_map(
+            params![
+                kind_name,
+                repository_id,
+                domain_id,
+                kind.unwrap_or(""),
+                limit,
+                offset
+            ],
+            memory_from_row,
+        )?
+    } else {
+        statement.query_map(params![kind.unwrap_or(""), limit, offset], memory_from_row)?
+    };
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
 pub(super) fn source_topics(
     connection: &Connection,
     placement: &PlacementId,

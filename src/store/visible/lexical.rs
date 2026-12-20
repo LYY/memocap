@@ -4,6 +4,7 @@ use anyhow::{ensure, Result};
 use rusqlite::Connection;
 
 use super::super::{recall::fts_query, MatchMode, RecallOptions};
+use crate::store::LexicalQueryLimit;
 
 const SHARED_CHARACTERS: usize = 3;
 const MAX_FRAGMENTS: usize = 64;
@@ -22,7 +23,7 @@ pub(super) fn expand_query(connection: &Connection, options: RecallOptions<'_>) 
         let fragments = fragments(&term);
         ensure!(
             fragments.len() <= MAX_FRAGMENTS,
-            "CJK lexical query has too many fragments"
+            LexicalQueryLimit("CJK lexical query has too many fragments")
         );
         let alternatives = if fragments.is_empty() {
             BTreeSet::from([term.clone()])
@@ -69,7 +70,7 @@ fn expand_term(
                     alternatives.insert(token);
                     ensure!(
                         alternatives.len() <= MAX_ALTERNATIVES,
-                        "CJK lexical query expands to too many terms"
+                        LexicalQueryLimit("CJK lexical query expands to too many terms")
                     );
                 }
             }

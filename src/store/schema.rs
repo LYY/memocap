@@ -42,16 +42,27 @@ pub fn version(connection: &Connection) -> Result<SchemaVersion> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct UnsupportedVersion(pub SchemaVersion);
+
+impl std::fmt::Display for UnsupportedVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "database schema version {}.{} is not supported",
+            self.0.major, self.0.minor
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedVersion {}
+
 pub fn validate(connection: &Connection) -> Result<SchemaVersion> {
     let version = version(connection)?;
     match version {
         SchemaVersion { major: 2, minor: 2 } => upgrade::validate(connection)?,
         SchemaVersion { major: 2, minor: 3 } => validation::current(connection)?,
-        _ => bail!(
-            "database schema version {}.{} is not supported",
-            version.major,
-            version.minor
-        ),
+        _ => return Err(UnsupportedVersion(version).into()),
     }
     Ok(version)
 }

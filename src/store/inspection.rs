@@ -24,18 +24,27 @@ pub fn open_readonly(path: &Path) -> Result<Connection> {
 }
 
 pub fn open_strict_readonly(path: &Path, timeout: Duration) -> Result<Connection> {
-    let connection = crate::readonly::open(path)?;
-    connection.busy_timeout(timeout)?;
-    validate(&connection)?;
-    Ok(connection)
+    strict_snapshot(path, timeout).map(|(connection, _)| connection)
 }
 
-fn validate(connection: &Connection) -> Result<()> {
-    super::schema::validate(connection)?;
+/// Opens and validates one read-only snapshot while preserving the schema
+/// state that was observed during that validation.
+pub(crate) fn strict_snapshot(
+    path: &Path,
+    timeout: Duration,
+) -> Result<(Connection, super::schema::SchemaVersion)> {
+    let connection = crate::readonly::open(path)?;
+    connection.busy_timeout(timeout)?;
+    let version = validate(&connection)?;
+    Ok((connection, version))
+}
+
+fn validate(connection: &Connection) -> Result<super::schema::SchemaVersion> {
+    let version = super::schema::validate(connection)?;
     let integrity: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     ensure!(
         integrity == "ok",
         "database integrity check failed: {integrity}"
     );
-    Ok(())
+    Ok(version)
 }

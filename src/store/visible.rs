@@ -8,10 +8,11 @@ use super::{sqlite_limit, Memory};
 mod discovery;
 mod query;
 pub use discovery::recall_discovery;
+pub(crate) use query::listed_memories_page;
 mod recall;
 mod shadow;
 
-pub(crate) use recall::budget_targeted_memories;
+pub(crate) use recall::{budget_targeted_memories, budget_targeted_memories_strict};
 pub use recall::{
     merge_recalled, recall_targets, recall_visible_with_options, MatchMode, RecallApplicability,
     RecallOptions, RecallTarget, TargetRecall, TargetedMemory,

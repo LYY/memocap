@@ -15,12 +15,14 @@ mod visible;
 pub use domains::{
     attach_domain, attached_domains, create_domain, delete_domain, detach_domain, domains,
 };
+pub(crate) use inspection::strict_snapshot;
 pub use inspection::{memory_by_id, open_readonly, open_strict_readonly};
 pub use transfers::{
     copy_move, copy_move_observed, operation_status, replay_copy_move, CopyMoveAction,
     CopyMoveInput, CopyMoveRequest, CopyMoveResult,
 };
-pub(crate) use visible::budget_targeted_memories;
+pub(crate) use visible::listed_memories_page;
+pub(crate) use visible::{budget_targeted_memories, budget_targeted_memories_strict};
 pub use visible::{
     list_inventory, merge_recalled, recall_discovery, recall_targets, recall_visible,
     recall_visible_with_options, single_visible_source, visible_inventory, visible_sources,
@@ -30,6 +32,17 @@ pub use visible::{
 };
 
 pub const DEFAULT_RECALL_LIMIT: usize = 3;
+
+#[derive(Debug)]
+pub(crate) struct LexicalQueryLimit(&'static str);
+
+impl std::fmt::Display for LexicalQueryLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for LexicalQueryLimit {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemaLifecycle {
