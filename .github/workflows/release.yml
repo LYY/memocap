@@ -79,6 +79,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -121,6 +123,9 @@ jobs:
           cp "target/${{ matrix.target }}/release/memocap" "$asset"
           digest="$(sha256sum "$asset" | awk '{print $1}')"
           printf '%s  %s\n' "$digest" "$asset" > "$asset.sha256"
+      - uses: actions/attest@v4
+        with:
+          subject-path: ${{ matrix.asset }}
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}

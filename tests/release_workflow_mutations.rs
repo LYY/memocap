@@ -57,10 +57,6 @@ fn release_contract_rejects_tag_authority_and_identity_mutations() {
             "    permissions:\n      contents: read\n      actions: read",
             "    permissions:\n      contents: write\n      actions: read",
         ),
-        (
-            "    permissions:\n      contents: read\n    strategy:",
-            "    permissions:\n      contents: write\n    strategy:",
-        ),
         ("GITHUB_WORKFLOW_SHA", "GITHUB_SHA"),
         ("GITHUB_WORKFLOW_REF", "GITHUB_REF"),
         ("[ \"$workflow_identity\" = \"$tag_workflow\" ]", "true"),
@@ -97,6 +93,20 @@ fn release_contract_rejects_native_build_and_smoke_mutations() {
     assert_eq!(release_contract(&workflow), Ok(()));
 
     for (before, after) in [
+        ("contents: read", "contents: write"),
+        ("      id-token: write\n", ""),
+        ("      attestations: write\n", ""),
+        ("actions/attest@v4", "actions/attest@v3"),
+        (
+            "subject-path: ${{ matrix.asset }}",
+            "subject-path: target/${{ matrix.target }}/release/memocap",
+        ),
+        (
+            "subject-path: ${{ matrix.asset }}",
+            "subject-path: ${{ matrix.asset }}.sha256",
+        ),
+        ("asset: memocap-x86_64-unknown-linux-gnu", "asset: linux"),
+        ("asset: memocap-aarch64-apple-darwin", "asset: macos"),
         (
             "ref: ${{ needs.validate.outputs.sha }}",
             "ref: ${{ github.sha }}",
@@ -144,6 +154,7 @@ fn release_contract_rejects_native_build_and_smoke_mutations() {
             ": > \"$asset.sha256\"",
         ),
         ("if-no-files-found: error", "if-no-files-found: warn"),
+        ("            ${{ matrix.asset }}\n", ""),
         (
             "            ${{ matrix.asset }}.sha256\n",
             "",
@@ -156,6 +167,16 @@ fn release_contract_rejects_native_build_and_smoke_mutations() {
             "binaries mutation accepted: {before}"
         );
     }
+
+    let attest = "      - uses: actions/attest@v4\n        with:\n          subject-path: ${{ matrix.asset }}\n";
+    let without = mutate_binaries(&workflow, attest, "");
+    assert!(release_contract(&without).is_err());
+    let stage = "      - name: Stage native asset";
+    let early = mutate_binaries(&without, stage, &format!("{attest}{stage}"));
+    assert!(release_contract(&early).is_err());
+    let upload_end = "          if-no-files-found: error\n";
+    let late = mutate_binaries(&without, upload_end, &format!("{upload_end}{attest}"));
+    assert!(release_contract(&late).is_err());
 }
 
 #[test]

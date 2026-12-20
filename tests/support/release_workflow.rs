@@ -114,7 +114,6 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
         "npm ",
         "npm-release",
         "setup-node",
-        "id-token",
         "windows",
     ] {
         if workflow
@@ -130,7 +129,14 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
     if permissions(workflow, 0) != vec![("contents", "read"), ("actions", "read")]
         || permissions(job(workflow, "validate"), 4)
             != vec![("contents", "read"), ("actions", "read")]
-        || permissions(job(workflow, "binaries"), 4) != vec![("contents", "read")]
+        || permissions(job(workflow, "binaries"), 4)
+            != vec![
+                ("contents", "read"),
+                ("id-token", "write"),
+                ("attestations", "write"),
+            ]
+        || workflow.matches("id-token").count() != 1
+        || workflow.matches("attestations:").count() != 1
         || permissions(job(workflow, "release"), 4) != vec![("contents", "write")]
         || workflow.matches("contents: write").count() != 1
         || workflow.matches("gh release ").count()
@@ -140,6 +146,9 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
     }
 
     release_builds_workflow::validate(job(workflow, "binaries"))?;
+    if workflow.matches("uses: actions/attest@").count() != 1 {
+        return Err("expected one attestation step in the build matrix".to_owned());
+    }
     release_assets_workflow::validate(job(workflow, "release"))?;
 
     for reference in workflow
@@ -149,6 +158,7 @@ pub fn release_contract(workflow: &str) -> Result<(), String> {
         if !matches!(
             reference,
             "actions/checkout@v7"
+                | "actions/attest@v4"
                 | "actions/upload-artifact@v7"
                 | "actions/download-artifact@v8"
                 | "dtolnay/rust-toolchain@stable"
