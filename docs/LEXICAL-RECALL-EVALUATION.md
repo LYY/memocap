@@ -61,9 +61,12 @@ It contains the full raw score, returned/candidate/complete IDs, query terms,
 argv, selected discovery, and injection/truncation observations for every case.
 The frozen fixture hashes are verified by the evaluator before execution.
 
+Run these historical commands from the root of a checkout of
+`a8bab48a8b53d95ec52a63b6d754e81ad26419ab`.
+
 ```sh
 cargo build --offline --bin memocap
-node scripts/evaluate-retrieval.mjs --split tuning --output tests/retrieval-evaluation/cjk-corrected-lexical-tuning.json
+node scripts/evaluate-retrieval.mjs --split tuning --output /tmp/cjk-corrected-lexical-tuning-rerun.json
 ```
 
 The report was created with exclusive file creation; reruns need a new filename.

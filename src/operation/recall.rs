@@ -84,11 +84,15 @@ pub(super) fn execute(
         .iter()
         .map(|entry| entry.memory.id)
         .collect();
-    receipt.query_terms = query
-        .split_whitespace()
-        .map(|term| term.replace('"', ""))
-        .filter(|term| !term.is_empty())
-        .collect();
+    receipt.query_terms = if crate::credentials::contains(query) {
+        Vec::new()
+    } else {
+        query
+            .split_whitespace()
+            .map(|term| term.replace('"', ""))
+            .filter(|term| !term.is_empty())
+            .collect()
+    };
     let status = if receipt.results.is_empty() {
         receipt.status = Status::Empty;
         RecallStatus::Empty

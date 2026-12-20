@@ -1,36 +1,40 @@
 # Repository Agent Instructions
 
-## npm Trusted Publisher
+## Native Release Contract
 
-`@lyy-gh/memocap` has an active npm trusted publisher bound to:
+memocap is distributed as native binaries through GitHub Releases. The current
+native release contract requires no npm registry job, package manifest, or
+package-manager install step; do not add them to this chain.
 
-- repository: `LYY/memocap`
-- workflow: `.github/workflows/release.yml`
-- GitHub Environment: `npm-release`
+Historical npm releases (including `@lyy-gh/memocap`) and the npm trusted
+publisher bound to repository `LYY/memocap`, workflow
+`.github/workflows/release.yml`, and GitHub Environment `npm-release` are
+preserved as historical configuration. Do not create, change, or remove that
+binding or its registry configuration, and do not query it with `npm whoami`,
+`npm trust list`, npm token, or npm login commands; a local `401 Unauthorized`
+is not a release failure or evidence that the binding is unbound.
 
-Do not use `npm whoami`, `npm trust list`, npm token commands, or npm login
-commands to validate this binding. Those commands depend on local npm account
-authentication and a `401 Unauthorized` result is not a release failure or
-evidence that the trusted publisher is unbound.
+The current release contract is `.github/workflows/release.yml`:
 
-The release contract is the `registry` job in `.github/workflows/release.yml`:
+- it validates the tag against Cargo metadata (`Cargo.toml` version);
+- it builds exactly `memocap-x86_64-unknown-linux-gnu` and
+  `memocap-aarch64-apple-darwin` from the tagged commit and publishes each with
+  its `.sha256` manifest;
+- it reuses an existing asset only when the downloaded content matches the
+  fresh build, refuses conflicting assets, and verifies the full asset set by
+  independent download after publication.
 
-- it uses `environment: npm-release`;
-- it grants `id-token: write`;
-- it publishes with `npm publish --access public --provenance --ignore-scripts`.
-
-The sole release acceptance evidence is a successful GitHub Actions `registry`
-job, including its registry metadata, integrity, and provenance verification.
-Investigate trusted-publisher configuration only when that job fails. Do not
-automatically create, change, or remove npm trust relationships.
+The sole release acceptance evidence is a successful release workflow run
+covering asset whitelist, checksum, provenance, and conflict checks, as
+described in `docs/RELEASE-TRUST.md`.
 
 ## Product Evolution
 
-Production gates OpenCode by major version only: v1. Fix actual behavioral
-issues as they arise. Before narrowing this requirement, document the reason,
-scope, and impact, and obtain user approval. Fixed versions used for
-reproducible tests, CI, and QA artifacts, and the SDK dependency lock, are not
-host runtime prerequisites.
+memocap ships as a standalone native CLI; OpenCode and other hosts are not
+runtime prerequisites. Do not reintroduce plugin, launcher, npm package
+distribution, or managed host configuration dependencies. CI and release builds
+target Linux x86_64 and
+macOS arm64 only; Windows is not a supported target.
 
 memocap currently serves one user on one machine, and that user installs the
 latest version after each update. Future proposals and implementation should

@@ -17,9 +17,9 @@ fn destination_identity_failure_rolls_back_memory_provenance_and_ledger() {
         descriptor("destination", None),
     );
     // When
-    let (status, _) = server::dispatch("POST", "/v1/receipt", true, &input.to_string(), &path);
+    let receipt = execute_raw(&path, &input);
     // Then
-    assert_eq!(status, 400);
+    assert!(!receipt["error"].is_null(), "{receipt}");
     for (table, expected) in [
         ("memories", 1),
         ("memory_provenance", 0),

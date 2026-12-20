@@ -99,7 +99,11 @@ impl ApplyRequest {
         match &self.group {
             Group::Keep { .. } | Group::Delete { .. } => {}
             Group::Refine { content, .. } => {
-                ensure!(!content.trim().is_empty(), "content must not be blank")
+                ensure!(!content.trim().is_empty(), "content must not be blank");
+                ensure!(
+                    !crate::credentials::contains(content),
+                    "content contains an obvious credential; remove it before saving"
+                );
             }
             Group::Merge {
                 survivor,
@@ -114,6 +118,10 @@ impl ApplyRequest {
                     "merge participants must share one placement"
                 );
                 ensure!(!content.trim().is_empty(), "content must not be blank");
+                ensure!(
+                    !crate::credentials::contains(content),
+                    "content contains an obvious credential; remove it before saving"
+                );
             }
         }
         let mut ids = HashSet::new();

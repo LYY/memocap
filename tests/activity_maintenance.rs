@@ -207,10 +207,7 @@ fn cli_rejects_external_write_events_without_forging_history_or_changing_memory(
         assert!(!rejected.status.success());
         let receipt: Value = serde_json::from_slice(&rejected.stdout).unwrap();
         assert_eq!(receipt["status"], "failed");
-        assert_eq!(
-            receipt["error"]["message"],
-            "write events require an actual core commit"
-        );
+        assert_eq!(receipt["operation"], "parse");
         let shown = cli(
             &fixture,
             &[

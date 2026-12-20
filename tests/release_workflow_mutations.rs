@@ -12,22 +12,23 @@ fn mutate(workflow: &str, before: &str, after: &str) -> String {
     workflow.replacen(before, after, 1)
 }
 
-fn mutate_registry(workflow: &str, before: &str, after: &str) -> String {
-    let index = workflow
-        .find("  registry:\n")
-        .expect("missing registry job");
-    let (prefix, registry) = workflow.split_at(index);
-    format!("{prefix}{}", mutate(registry, before, after))
+fn mutate_binaries(workflow: &str, before: &str, after: &str) -> String {
+    let start = workflow
+        .find("  binaries:\n")
+        .expect("missing binaries job");
+    let end = workflow[start..]
+        .find("\n  release:\n")
+        .expect("missing release job")
+        + start;
+    let (prefix, rest) = workflow.split_at(start);
+    let (binaries, suffix) = rest.split_at(end - start);
+    format!("{prefix}{}{suffix}", mutate(binaries, before, after))
 }
 
 fn mutate_release(workflow: &str, before: &str, after: &str) -> String {
-    let index = workflow.find("  release:\n").expect("missing release job");
-    let (prefix, release) = workflow.split_at(index);
-    let registry = release
-        .find("\n  registry:\n")
-        .expect("missing registry job");
-    let (release, suffix) = release.split_at(registry);
-    format!("{prefix}{}{suffix}", mutate(release, before, after))
+    let start = workflow.find("  release:\n").expect("missing release job");
+    let (prefix, release) = workflow.split_at(start);
+    format!("{prefix}{}", mutate(release, before, after))
 }
 
 #[test]
@@ -69,12 +70,17 @@ fn release_contract_rejects_tag_authority_and_identity_mutations() {
         ),
         ("on:\n", "on:\n  workflow_dispatch:\n"),
         (
-            "  registry:\n",
-            "  registry:\n    permissions:\n      contents: write\n",
+            "  release:\n",
+            "  registry:\n    needs: validate\n  release:\n",
+        ),
+        ("scripts/check-release.mjs", "npm publish --ignore-scripts"),
+        (
+            "printf 'version=%s\\n' \"${tag#v}\" >> \"$GITHUB_OUTPUT\"",
+            "printf 'version=0.0.0\\n' >> \"$GITHUB_OUTPUT\"",
         ),
         (
-            "environment: npm-release",
-            "environment: npm-release # gh release create \"$TAG\"",
+            "RELEASE_TAG: ${{ steps.release.outputs.tag }}",
+            "RELEASE_TAG: v0.0.0",
         ),
     ] {
         let mutated = mutate(&workflow, before, after);
@@ -86,7 +92,74 @@ fn release_contract_rejects_tag_authority_and_identity_mutations() {
 }
 
 #[test]
-fn release_contract_rejects_publication_bypass_mutations() {
+fn release_contract_rejects_native_build_and_smoke_mutations() {
+    let workflow = normalized_workflow(RELEASE_WORKFLOW);
+    assert_eq!(release_contract(&workflow), Ok(()));
+
+    for (before, after) in [
+        (
+            "ref: ${{ needs.validate.outputs.sha }}",
+            "ref: ${{ github.sha }}",
+        ),
+        ("toolchain: 1.88.0", "toolchain: stable"),
+        (
+            "cargo build --release --locked --target ${{ matrix.target }} --bin memocap",
+            "cargo build --release --target ${{ matrix.target }}",
+        ),
+        (
+            "[ \"$version\" = \"memocap ${{ needs.validate.outputs.version }}\" ]",
+            "true # accept any version",
+        ),
+        (
+            "run=(env -i PATH=\"$PATH\" HOME=\"$home\" MEMOCAP_DB=\"$home/smoke.db\")",
+            "run=(env PATH=\"$PATH\" HOME=\"$home\" MEMOCAP_DB=\"$home/smoke.db\")",
+        ),
+        (
+            "\"${run[@]}\" \"$binary\" status --read-only --json >/dev/null",
+            "true # skip status smoke",
+        ),
+        (
+            "\"${run[@]}\" \"$binary\" --repo \"$home/A\" remember \"Release smoke\" --json >/dev/null",
+            "true # skip remember smoke",
+        ),
+        (
+            "recalled=\"$(\"${run[@]}\" \"$binary\" --repo \"$home/A\" recall \"Release smoke\" --json)\"",
+            "recalled=\"Release smoke\"",
+        ),
+        (
+            "grep -q \"Release smoke\" <<< \"$recalled\"",
+            "true # skip recall smoke",
+        ),
+        (
+            "- name: Smoke native binary",
+            "- name: Smoke native binary\n        if: false",
+        ),
+        ("- name: Smoke native binary", "- name: Skip native smoke"),
+        (
+            "cp \"target/${{ matrix.target }}/release/memocap\" \"$asset\"",
+            "cp \"target/${{ matrix.target }}/release/memocap\" \"$asset.bin\"",
+        ),
+        (
+            "printf '%s  %s\\n' \"$digest\" \"$asset\" > \"$asset.sha256\"",
+            ": > \"$asset.sha256\"",
+        ),
+        ("if-no-files-found: error", "if-no-files-found: warn"),
+        (
+            "            ${{ matrix.asset }}.sha256\n",
+            "",
+        ),
+        ("- os: macos-latest", "- os: windows-latest"),
+    ] {
+        let mutated = mutate_binaries(&workflow, before, after);
+        assert!(
+            release_contract(&mutated).is_err(),
+            "binaries mutation accepted: {before}"
+        );
+    }
+}
+
+#[test]
+fn release_contract_rejects_publication_and_reconciliation_mutations() {
     let workflow = normalized_workflow(RELEASE_WORKFLOW);
     assert_eq!(release_contract(&workflow), Ok(()));
 
@@ -95,26 +168,82 @@ fn release_contract_rejects_publication_bypass_mutations() {
         ("needs: [validate, binaries]", "needs: validate"),
         ("contents: write", "contents: read"),
         (
-            "[ \"${#present[@]}\" -eq 6 ]",
-            "[ \"${#present[@]}\" -ge 6 ]",
+            "[ \"${#present[@]}\" -ne 4 ]",
+            "[ \"${#present[@]}\" -lt 4 ]",
         ),
-        ("[ -f \"$path\" ] && [ ! -L \"$path\" ]", "[ -f \"$path\" ]"),
+        ("if [ ! -f \"$path\" ] || [ -L \"$path\" ]; then", "if [ ! -f \"$path\" ]; then"),
         (
-            "[ \"$manifest\" = \"$digest  $asset\" ]",
-            "true # accept untrusted checksum",
+            "if [ ! -f \"$binary\" ] || [ ! -f \"$checksum\" ]; then",
+            "if [ ! -f \"$binary\" ]; then",
         ),
         (
-            "[ \"$(remote_tag_sha)\" = \"$TAG_SHA\" ]\n          if release=",
-            "true # accept moved tag\n          if release=",
+            r#"if ! printf '%s  %s\n' "$digest" "$asset" | cmp --silent - "$checksum"; then"#,
+            "if false; then # accept untrusted checksum",
+        ),
+        (
+            "[ \"$(remote_tag_sha)\" = \"$TAG_SHA\" ]\n\n          verify_release()",
+            "true # accept moved tag\n\n          verify_release()",
+        ),
+        (
+            "[ -n \"${GH_TOKEN:-}\" ]",
+            "true # skip token presence check",
+        ),
+        (
+            "[ \"$(jq -r '.full_name' <<< \"$repository\")\" = \"$GITHUB_REPOSITORY\" ]",
+            "true # accept wrong repository",
+        ),
+        (
+            "[ \"$(jq -r '.permissions.push' <<< \"$repository\")\" = true ]",
+            "true # accept read-only token",
+        ),
+        (
+            "gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/releases?per_page=100\"",
+            "gh api \"repos/$GITHUB_REPOSITORY/releases?per_page=100\"",
+        ),
+        (
+            "if (type == \"array\" and length > 0 and all(.[]; type == \"array\")) then .",
+            "if true then .",
+        ),
+        (
+            "if all($releases[]; type == \"object\" and (.tag_name | type) == \"string\") then .",
+            "if true then .",
+        ),
+        (
+            "if ($matches | length) == 0 then {state: \"absent\"}",
+            "if true then {state: \"absent\"}",
+        ),
+        (
+            "lookup=\"$(release_lookup)\"",
+            "lookup='{\"state\":\"absent\"}'",
+        ),
+        (
+            "elif [ \"$release_state\" = \"absent\" ]; then",
+            "elif true; then",
+        ),
+        (
+            "fi\n\n          [ \"$(remote_tag_sha)\" = \"$TAG_SHA\" ]",
+            "fi\n\n          true # accept moved tag after publication",
         ),
         (
             "--verify-tag --target \"$TAG_SHA\"",
             "--target \"$TAG_SHA\"",
         ),
-        (" --clobber", ""),
+        ("--target \"$TAG_SHA\"", "--target \"$TAG\""),
         (
-            "verify_known_assets \"$release\"\n            gh release upload",
-            "true # accept unknown assets\n            gh release upload",
+            "[ \"$(jq -r '.tagName' <<< \"$release\")\" = \"$TAG\" ]",
+            "true # accept wrong release tag",
+        ),
+        (
+            "[ \"$(jq -r '.isDraft' <<< \"$release\")\" = false ]",
+            "true # allow draft release",
+        ),
+        (
+            "[ \"$(jq -r '.isPrerelease' <<< \"$release\")\" = false ]",
+            "true # allow prerelease",
+        ),
+        (
+            "verify_known_assets \"$release\"\n            existing_directory",
+            "true # accept unknown assets\n            existing_directory",
         ),
         (
             "while IFS= read -r -d '' remote; do",
@@ -125,82 +254,62 @@ fn release_contract_rejects_publication_bypass_mutations() {
             "jq -r '.assets[].name'",
         ),
         (
+            "gh release download \"$TAG\" --repo \"$GITHUB_REPOSITORY\" --dir \"$existing_directory\"",
+            "true # skip existing asset download",
+        ),
+        (
+            "if [ -e \"$existing_directory/$name\" ]; then",
+            "if false; then",
+        ),
+        (
+            "cmp --silent \"$file\" \"$existing_directory/$name\"",
+            "true # accept changed existing asset",
+        ),
+        (
+            "missing_files+=(\"$file\")",
+            "missing_files+=(\"${release_files[@]}\")",
+        ),
+        (
+            "gh release upload \"$TAG\" \"${missing_files[@]}\" --repo \"$GITHUB_REPOSITORY\"",
+            "gh release upload \"$TAG\" \"${release_files[@]}\" --repo \"$GITHUB_REPOSITORY\"",
+        ),
+        (
+            "gh release upload \"$TAG\" \"${missing_files[@]}\" --repo \"$GITHUB_REPOSITORY\"",
+            "gh release upload \"$TAG\" \"${missing_files[@]}\" --repo \"$GITHUB_REPOSITORY\" --clobber",
+        ),
+        (
+            "          verify_release \"$release\"\n          verify_known_assets \"$release\"\n          actual_names=",
+            "          true\n          true\n          actual_names=",
+        ),
+        (
             "actual_names=\"$(jq -r '.assets[].name' <<< \"$release\" | tr -d '\\r' | sort)\"",
             "actual_names=\"$expected_names\"",
         ),
         (
-            "[ \"$(jq -r '.isDraft' <<< \"$release\")\" = false ]",
-            "true # allow draft release",
+            "[ \"$actual_names\" = \"$expected_names\" ]",
+            "true # accept wrong asset set",
+        ),
+        (
+            "[ \"$(ls -1A \"$verify_directory\" | sort)\" = \"$expected_names\" ]",
+            "true # accept unexpected files",
+        ),
+        (
+            "cmp --silent \"release-assets/$asset\" \"$verify_directory/$asset\"",
+            "true # skip final binary comparison",
+        ),
+        (
+            "cmp --silent \"release-assets/${asset}.sha256\" \"$verify_directory/${asset}.sha256\"",
+            "true # skip final checksum comparison",
+        ),
+        (
+            "sha256sum --check --strict \"${asset}.sha256\"",
+            "true # skip final checksum verification",
         ),
     ] {
         let mutated = mutate_release(&workflow, before, after);
         assert!(
             release_contract(&mutated).is_err(),
             "release mutation accepted: {before}"
-        );
-    }
-}
-
-#[test]
-fn release_contract_retains_registry_oidc_publish_guards() {
-    let workflow = normalized_workflow(RELEASE_WORKFLOW);
-    assert_eq!(release_contract(&workflow), Ok(()));
-
-    for (before, after) in [
-        ("id-token: write", "id-token: none"),
-        (
-            "npm install --ignore-scripts --package-lock=false",
-            "npm install --ignore-scripts --no-save --package-lock=false",
-        ),
-        (
-            ".bundle.dsseEnvelope.payload",
-            ".bundle.dsseEnvelope.encodedPayload",
-        ),
-        (
-            "$provenance_workflow.repository == $repository",
-            "true",
-        ),
-        (
-            "startswith($run + \"/attempts/\")",
-            "true",
-        ),
-        (
-            "expected_run=\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"",
-            "expected_run=\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT\"",
-        ),
-        ("test(\"^[1-9][0-9]*$\")", "test(\"^[0-9]+$\")"),
-        ("test(\"^[1-9][0-9]*$\")", "test(\"^0$\")"),
-        ("test(\"^[1-9][0-9]*$\")", "test(\"^0[0-9]+$\")"),
-        (
-            "if [ \"$GITHUB_RUN_ATTEMPT\" -eq 1 ]; then",
-            "if true; then",
-        ),
-        (
-            "error_file=\"$RUNNER_TEMP/npm-view-error\"",
-            "npm publish --access public --provenance --ignore-scripts\n          error_file=\"$RUNNER_TEMP/npm-view-error\"",
-        ),
-        (
-            "if npm publish --access public --provenance --ignore-scripts; then",
-            "env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}\n          if npm publish --access public --provenance; then",
-        ),
-        (
-            "npm publish --access public --provenance --ignore-scripts",
-            "npm publish --access public --provenance",
-        ),
-        (
-            "npm pack --ignore-scripts --dry-run --json",
-            "npm pack --dry-run --json",
-        ),
-        (
-            "for verification_attempt in {1..10}; do",
-            "for verification_attempt in {1..1}; do",
-        ),
-        ("if registry_matches; then", "if false; then"),
-    ] {
-        let mutated = mutate_registry(&workflow, before, after);
-        assert!(
-            release_contract(&mutated).is_err(),
-            "mutation accepted: {before}"
         );
     }
 }

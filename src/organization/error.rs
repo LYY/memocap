@@ -14,7 +14,7 @@ impl Error {
         Self {
             code,
             outcome: "not_started",
-            message: message.to_string(),
+            message: crate::credentials::mask(&message.to_string()),
             rejected: false,
         }
     }
@@ -23,7 +23,7 @@ impl Error {
         Self {
             code,
             outcome: "rolled_back",
-            message: message.to_string(),
+            message: crate::credentials::mask(&message.to_string()),
             rejected: true,
         }
     }
@@ -39,7 +39,8 @@ impl Error {
         }
     }
 
-    pub fn record(self, receipt: &mut Receipt) {
+    pub fn record(mut self, receipt: &mut Receipt) {
+        self.message = crate::credentials::mask(&self.message);
         receipt.fail(self.code, self.message);
         if self.rejected {
             receipt.status = Status::Rejected;
@@ -53,7 +54,7 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
+        formatter.write_str(&crate::credentials::mask(&self.message))
     }
 }
 

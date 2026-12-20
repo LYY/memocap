@@ -1,28 +1,22 @@
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
-use memocap::{remote, scope};
+use memocap::scope;
 
 mod commands;
 
 #[derive(Parser)]
-#[command(
-    name = "memocap",
-    version,
-    about = "Local-first SQLite memory for OpenCode"
-)]
+#[command(name = "memocap", version, about = "Local-first SQLite memory CLI")]
 struct Cli {
     #[arg(long, global = true)]
     json: bool,
     #[arg(long, global = true)]
     caller_json: Option<memocap::operation::Caller>,
     /// Select a local repository directory; repeat for recall or scope resolve (up to 8).
-    #[arg(long, global = true, conflicts_with_all = ["repository_id", "targets_json"])]
+    #[arg(long, global = true, conflicts_with = "repository_id")]
     repo: Vec<std::path::PathBuf>,
-    #[arg(long, global = true, conflicts_with = "targets_json")]
+    #[arg(long, global = true)]
     repository_id: Vec<scope::RepositoryId>,
-    #[arg(long, global = true, hide = true)]
-    targets_json: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -117,11 +111,6 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ScopeCommand,
     },
-    /// Inspect a remote copy/move operation without replaying it.
-    Operation {
-        #[command(subcommand)]
-        command: OperationCommand,
-    },
     /// Print database and placement status.
     Status {
         #[arg(long)]
@@ -132,13 +121,6 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ActivityCommand,
     },
-    /// Serve the same SQLite over HTTP. Token required.
-    Serve {
-        #[arg(long, default_value = "127.0.0.1:8787")]
-        bind: String,
-    },
-    /// Open the interactive menu.
-    Ui,
 }
 
 #[derive(Subcommand)]
@@ -211,15 +193,6 @@ pub(crate) enum DomainCommand {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum OperationCommand {
-    /// Read one remote operation outcome from its recovery handle.
-    Status {
-        #[arg(long)]
-        recovery: remote::RecoveryHandle,
-    },
-}
-
-#[derive(Subcommand)]
 pub(crate) enum ActivityCommand {
     List {
         #[arg(long)]
@@ -238,11 +211,6 @@ pub(crate) enum ActivityCommand {
     Show {
         id: scope::OperationId,
     },
-    #[command(hide = true)]
-    Record {
-        #[arg(long)]
-        payload: String,
-    },
     Prepare,
 }
 
@@ -253,11 +221,24 @@ fn main() -> Result<()> {
         Err(error) => {
             if json && error.exit_code() != 0 {
                 let mut receipt = memocap::receipt::Receipt::new("parse");
-                receipt.fail("invalid_arguments", error.to_string());
+                receipt.fail(
+                    "invalid_arguments",
+                    memocap::credentials::mask(&error.to_string()),
+                );
                 println!("{}", serde_json::to_string(&receipt)?);
             }
-            error.exit();
+            let rendered = memocap::credentials::mask(&error.render().to_string());
+            if error.use_stderr() {
+                eprint!("{rendered}");
+            } else {
+                print!("{rendered}");
+            }
+            std::process::exit(error.exit_code());
         }
     };
-    commands::run(cli.command.take().unwrap_or(Command::Ui), &cli)
+    let Some(command) = cli.command.take() else {
+        Cli::command().print_help()?;
+        return Ok(());
+    };
+    commands::run(command, &cli)
 }

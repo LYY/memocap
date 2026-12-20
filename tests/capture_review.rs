@@ -117,7 +117,7 @@ fn prior_event_encoding_and_dedup_survive_upgrade() {
 }
 
 #[test]
-fn cli_records_lists_and_shows_capture_after_prior_upgrade() {
+fn cli_lists_and_shows_capture_after_prior_upgrade() {
     let fixture = support::Fixture::new();
     let prior = rusqlite::Connection::open(&fixture.database).unwrap();
     prior
@@ -127,21 +127,11 @@ fn cli_records_lists_and_shows_capture_after_prior_upgrade() {
     let status = fixture.json(&["status", "--read-only", "--json"], true);
     assert_eq!(status["inspection"]["core_status"], "upgrade_needed");
     fixture.json(&["activity", "prepare", "--json"], true);
-    let encoded = payload().to_string();
-    let args = [
-        "activity",
-        "record",
-        "--payload",
-        &encoded,
-        "--repo",
-        fixture.b.to_str().unwrap(),
-        "--json",
-    ];
-
-    let recorded = fixture.json(&args, true);
-
-    assert_eq!(recorded["activity_status"], "recorded");
-    assert_eq!(fixture.json(&args, true)["activity_status"], "duplicate");
+    assert!(fixture.b.is_dir());
+    let mut store = ActivityStore::open(&fixture.database).unwrap();
+    let event = serde_json::from_value(payload()).unwrap();
+    assert_eq!(store.record(&event).unwrap(), RecordOutcome::Recorded);
+    assert_eq!(store.record(&event).unwrap(), RecordOutcome::Duplicate);
     let shown = fixture.json(
         &[
             "activity",
@@ -162,16 +152,12 @@ fn cli_records_lists_and_shows_capture_after_prior_upgrade() {
     assert_eq!(listed["events"], shown["events"]);
     let mut invalid = payload();
     invalid["detail"]["metadata"]["model_calls"] = json!(4);
-    fixture.json(
-        &[
-            "activity",
-            "record",
-            "--payload",
-            &invalid.to_string(),
-            "--json",
-        ],
-        false,
-    );
+    let invalid = serde_json::from_value(invalid).unwrap();
+    assert!(matches!(
+        store.record(&invalid),
+        Err(ActivityError::InvalidInput(_))
+    ));
+    drop(store);
     assert_eq!(
         fixture.json(&["activity", "list", "--json"], true)["events"],
         shown["events"]

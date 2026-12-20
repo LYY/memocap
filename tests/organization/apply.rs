@@ -1,5 +1,6 @@
 use super::support::*;
 use serde_json::json;
+use std::{io::Write, process::Stdio};
 
 #[path = "ignored.rs"]
 mod ignored;
@@ -198,4 +199,153 @@ fn merge_preserves_survivor_extensions_and_delete_cascades_provenance() {
             .unwrap(),
         1
     );
+}
+
+#[test]
+fn organize_refine_merge_and_maintain_reject_credentials_without_writes() {
+    let (_directory, path, connection) = database();
+    for text in ["refine candidate", "merge source"] {
+        insert(&connection, text);
+    }
+    let original_one = snapshot(&path, 1);
+    let original_two = snapshot(&path, 2);
+    let secret = "organize-write-secret-777";
+    let requests = [
+        (
+            "apply",
+            json!({
+                "mode":"pending",
+                "group":{"action":"refine","expected":original_one,"content":format!("DB_PASSWORD={secret}")},
+                "dependencies":[]
+            }),
+        ),
+        (
+            "apply",
+            json!({
+                "mode":"pending",
+                "group":{"action":"merge","survivor":original_one,"sources":[original_two],"content":format!("OPENAI_API_KEY: {secret}")},
+                "dependencies":[]
+            }),
+        ),
+        (
+            "maintain",
+            json!({
+                "mode":"all",
+                "group":{"action":"refine","expected":original_one,"content":format!("my_token={secret}")},
+                "dependencies":[]
+            }),
+        ),
+        (
+            "maintain",
+            json!({
+                "mode":"all",
+                "group":{"action":"merge","survivor":original_one,"sources":[original_two],"content":format!("client_secret: {secret}")},
+                "dependencies":[]
+            }),
+        ),
+    ];
+
+    for (operation, request) in requests {
+        let mut child = command(&path)
+            .args(["organize", operation, "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(serde_json::to_string(&request).unwrap().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stdout.contains(secret), "{operation} stdout: {stdout}");
+        assert!(!stderr.contains(secret), "{operation} stderr: {stderr}");
+        let receipt: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(receipt["error"]["code"], "invalid_request", "{receipt}");
+        assert!(
+            receipt["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("obvious credential"),
+            "{receipt}"
+        );
+        assert_eq!(receipt["outcome"], "not_started", "{receipt}");
+    }
+
+    assert_eq!(snapshot(&path, 1), original_one);
+    assert_eq!(snapshot(&path, 2), original_two);
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM memories", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM activity_events", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn organize_parse_failures_mask_credentials_in_stdout_and_stderr() {
+    let (_directory, path, connection) = database();
+    insert(&connection, "candidate");
+    let expected = snapshot(&path, 1);
+    let field_secret = "organize-field-secret-555";
+    let value_secret = "organize-value-secret-666";
+    let mut unknown = serde_json::Map::new();
+    unknown.insert("mode".into(), json!("pending"));
+    unknown.insert("group".into(), json!({"action":"keep","expected":expected}));
+    unknown.insert("dependencies".into(), json!([]));
+    unknown.insert(format!("password={field_secret}"), json!(true));
+    let requests = [
+        (serde_json::Value::Object(unknown), field_secret),
+        (
+            json!({
+                "mode":"pending",
+                "group":{"action":"merge","survivor":expected,"sources":format!("password={value_secret}"),"content":"safe"},
+                "dependencies":[]
+            }),
+            value_secret,
+        ),
+    ];
+
+    for (request, secret) in requests {
+        let mut child = command(&path)
+            .args(["organize", "apply", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(serde_json::to_string(&request).unwrap().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stdout.contains(secret), "stdout: {stdout}");
+        assert!(!stderr.contains(secret), "stderr: {stderr}");
+        let receipt: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(receipt["error"]["code"], "invalid_request");
+        assert!(receipt["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[redacted]"));
+        assert!(stderr.contains("[redacted]"));
+    }
+    assert_eq!(snapshot(&path, 1), expected);
 }
