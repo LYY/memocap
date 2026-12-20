@@ -18,21 +18,21 @@
 
 ## 0.10　重新用于日常开发
 
-10A 同时验证个人偏好、用户纠正和工程知识的跨客户端读回。用[宿主切换与迁移用例](design/PORTABILITY-AND-SCOPE.md)记录各项能力。现有库和新宿主不依赖 Workspace 初始化。
+10A 同时验证个人偏好、用户纠正和跨仓工程约定的跨客户端读回。用[宿主切换与迁移用例](design/PORTABILITY-AND-SCOPE.md)记录各项能力。现有库和新宿主不依赖 Workspace 初始化；保留 schema `2.3` 和 CLI 回执 `format_version: 1`。
 
 ### 10A　一个 Skill，先跑通新会话
 
 - 在 `skills/memocap/SKILL.md` 提供唯一用户入口。安装说明记录如何找到二进制、检查版本、只读确认库和退出安装。保留宿主内置指令名。沿用 CLI 的参数数组和 JSON 回执，不拼接用户文本到 shell。
 - 保存前按明确归属查询已有记录。新增用 `remember`，更新指定 ID。读取 `returned_ids` 和结果中的 placement，用 `read <id> --placement <origin>` 比对原文。未知结果只查验，已提交但活动记录缺失需提示。只查某仓时先 `scope resolve`，再按精确 placement 检索。
 - 接续时用名称和别名调用 `recall --match any`，再读全文。歧义时列出任务及仓库供选择。缺少 CLI、库不可读或被拒绝时明确返回失败，不能静默转存到宿主。
-- 验收时在 `benefits` 保存 A，从 `console` 主仓和两个工作树分别开全新 omo 会话，只给别名。核对随机标记、下一步、ID 和来源。记录实际调用与回执，单独统计文件搜索命中。再用明确归属验证 E 被排除。失败时保留脱敏复现步骤。
+- 在不含 A/E 的合成库中用真实宿主从 `benefits` 保存 A，再独立读回。复制已提交的库，保留 A 的原 ID 和随机标记：无 E 的副本用于从 `console` 主仓、普通工作树和嵌套目录下的 detached 工作树开三个新会话，仅给别名；有 E 的副本验证先澄清，再按精确 `domain:trial` 排除 E。精确限定 `console` 仓库时 A/E 都不返回。核对 A 的下一步、ID、归属和来源；区分主动调用、文件搜索和自动注入。
 
 ### 10B　Workbench 浏览与活动清理，可与 10A 并行
 
 先实现只读浏览。另按[隐私边界](design/PRIVACY.md)实现明确确认的活动清理，覆盖 W02。该操作只涉及活动记录。记忆编辑留到 11B。
 
-- 新增 `memocap web`，默认仅回环地址、随机可用端口、前台进程、退出即停。限制 Host 和 Origin，使用短期会话认证，静态资产打包在本地。禁止把记忆正文当作可执行 HTML。拒绝未授权和跨站请求。
-- 页面按 `GET /api/placements`、`GET /api/memories?placement=…&limit=…&offset=…`、`GET /api/memories/{id}?placement=…` 和 `GET /api/activity/{operation_id}` 加载。列表按更新时间和 ID 稳定排序，含归属、标题或正文摘要和更新时间。详情显示全文、来源、可用历史。未知字段显示未知。
+- 新增 `memocap web`，仅绑定 `127.0.0.1` 的随机可用端口，前台启动，退出即停。一人一机、信任本机进程，打开静态页面不登录、不配对。按[请求约定](design/WORKBENCH.md#请求约定)区分直接导航与同源 API；所有 API 校验同源请求，POST 另校验页面自动获取的防伪令牌。活动清理仍需明确确认。静态资产打包在本地，记忆正文只按文本显示。
+- 页面按 `GET /api/placements`、`GET /api/memories?placement=…&limit=…&offset=…`、`GET /api/memories/{id}?placement=…` 和 `GET /api/activity/{operation_id}?phase=…` 加载。列表按更新时间和 ID 稳定排序，含归属、标题或正文摘要和更新时间。详情显示全文、来源、可用历史。未知字段显示未知。
 - 搜索预览用 `POST /api/search` 接收查询与显式筛选，只读执行，禁止把查询写入 URL、访问日志或最近活动。复用核心查询，避免直接执行可初始化库的普通 CLI。无库、需升级、损坏、空结果和权限拒绝分别显示。
 - 验收覆盖详情深链接、错误归属、翻页、长中文正文、空库与危险 HTML 样例。对比访问前后 schema、核心行和 activity。浏览不产生逻辑写入。先用只读版，再由 11B 统一提供编辑写入。
 
