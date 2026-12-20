@@ -1,6 +1,6 @@
 # Install and Update
 
-This guide targets package `0.9.0` and Git tag `v0.9.0`. memocap is a single
+This guide targets package `0.9.1` and Git tag `v0.9.1`. memocap is a single
 native CLI executable. Installation and updates use the GitHub Release assets.
 The current native release has no OpenCode plugin, managed skill, launcher,
 installer script, or package manager step; historical npm releases and trust
@@ -27,7 +27,7 @@ Choose the asset for your platform, download it with its checksum manifest,
 verify it, install it on `PATH`, and check the version:
 
 ```sh
-version=0.9.0
+version=0.9.1
 target=x86_64-unknown-linux-gnu   # aarch64-apple-darwin on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
@@ -63,7 +63,7 @@ version is verified. Back up an existing database with SQLite's backup API or
 another WAL-aware method before upgrading; a raw file copy can omit committed
 WAL data.
 
-Package `0.9.0`, database schema `2.3`, and receipt format `1` are separate
+Package `0.9.1`, database schema `2.3`, and receipt format `1` are separate
 identities. New databases use schema `2.3`. Only the exact schema `2.2` can
 upgrade to `2.3`; that preparation rebuilds only the activity table and its
 required index and preserves memory IDs, placements, domains, provenance,

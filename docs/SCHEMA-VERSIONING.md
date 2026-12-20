@@ -1,7 +1,7 @@
 # Schema Versioning Contract
 
-This document defines the SQLite lifecycle contract for package `0.9.0`.
-Package `0.9.0`, database schema `2.3`, and receipt `format_version: 1` are
+This document defines the SQLite lifecycle contract for package `0.9.1`.
+Package `0.9.1`, database schema `2.3`, and receipt `format_version: 1` are
 independent identities. This contract does not claim that the package has been
 published.
 
@@ -52,7 +52,7 @@ main database. There is no blanket cleanup action.
 Read-write preparation creates a missing database directly at schema `2.3`.
 It upgrades only the exact supported schema `2.2` to `2.3`, as specified below.
 Schema `2.2` is the historical schema used by package `0.5.0`. Packages `0.6.0`,
-`0.7.0`, `0.7.1`, `0.8.0`, and `0.9.0` use schema `2.3`.
+`0.7.0`, `0.7.1`, `0.8.0`, `0.9.0`, and `0.9.1` use schema `2.3`.
 
 `memocap status --read-only --json` inspects without running lifecycle
 transitions. Its successful format-1 receipt reports:
@@ -123,8 +123,8 @@ pre-versioned, malformed, unknown, future, different-major, or otherwise
 unsupported schema is refused without changing its rows or schema. There is no
 automatic reset, core-table rebuild, export/import, or fallback migration.
 
-When replacing the binary from package `0.8.0` to `0.9.0`, the installed CLI
-reports `ready`/`2.3`; after replacing it, the exact `0.9.0` CLI must
+When replacing the binary from package `0.8.0` to `0.9.1`, the installed CLI
+reports `ready`/`2.3`; after replacing it, the exact `0.9.1` CLI must
 independently report `ready`/`2.3` with activity ready. A valid ready `2.3`
 database needs no schema preparation for this package update; its database data
 remains unchanged. `memocap status --read-only --json` does not initialize,

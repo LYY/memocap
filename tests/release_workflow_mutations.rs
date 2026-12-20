@@ -193,8 +193,13 @@ fn release_contract_rejects_publication_and_reconciliation_mutations() {
             "true # accept wrong repository",
         ),
         (
-            "[ \"$(jq -r '.permissions.push' <<< \"$repository\")\" = true ]",
-            "true # accept read-only token",
+            r#"gh api --method POST -f tag_name="$TAG" "repos/$GITHUB_REPOSITORY/releases/generate-notes" >/dev/null"#,
+            "true",
+        ),
+        ("return 1; }", "return 0; }"),
+        (
+            "gh api --method POST",
+            "[ \"$(jq -r '.permissions.push' <<< \"$repository\")\" = true ] || return 1\n            gh api --method POST",
         ),
         (
             "gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/releases?per_page=100\"",

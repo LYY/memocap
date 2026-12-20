@@ -121,11 +121,16 @@ if (args[0] === "api") {
       process.stdout.write(JSON.stringify({ full_name: "OTHER/repository", permissions: { push: true } }));
       process.exit(0);
     }
-    if (current.repoReadFailure === "no-push") {
-      process.stdout.write(JSON.stringify({ full_name: process.env.GITHUB_REPOSITORY, permissions: { push: false } }));
-      process.exit(0);
+    process.stdout.write(JSON.stringify({ full_name: process.env.GITHUB_REPOSITORY, permissions: current.permissions }));
+    process.exit(0);
+  }
+  if (endpoint === "repos/" + process.env.GITHUB_REPOSITORY + "/releases/generate-notes") {
+    if (args.slice(1, -1).join(" ") !== "--method POST -f tag_name=" + process.env.TAG) process.exit(2);
+    if (current.probeDenied) {
+      process.stderr.write("gh: Forbidden (HTTP 403)\\n");
+      process.exit(1);
     }
-    process.stdout.write(JSON.stringify({ full_name: process.env.GITHUB_REPOSITORY, permissions: { push: true } }));
+    process.stdout.write(JSON.stringify({ name: process.env.TAG, body: "Generated notes" }));
     process.exit(0);
   }
   if (endpoint === "repos/" + process.env.GITHUB_REPOSITORY + "/releases?per_page=100") {
@@ -266,6 +271,8 @@ function fixture(
     corruptDownload = null,
     releasePages = null,
     repoReadFailure = null,
+    permissions,
+    probeDenied = false,
     releaseListFailure = null,
   } = {},
 ) {
@@ -328,6 +335,8 @@ function fixture(
       corruptDownload,
       releasePages,
       repoReadFailure,
+      permissions,
+      probeDenied,
       releaseListFailure,
       repoReads: 0,
       releaseListReads: 0,
@@ -659,12 +668,38 @@ test("rejects an existing draft release without creating or uploading", (context
   assert.doesNotMatch(fs.readFileSync(release.log, "utf8"), /release (create|upload)/);
 });
 
+test("publishes after a successful write probe even when metadata reports push=false", (context) => {
+  const release = fixture(context, { permissions: { push: false } });
+
+  const execution = runPublication(release);
+
+  assert.equal(execution.status, 0, publicationFailureDetails(execution, release));
+  assert.match(fs.readFileSync(release.log, "utf8"), /releases\/generate-notes\napi --paginate --slurp/);
+  assert.deepEqual(writes(release), [{ type: "create", names: expectedNames() }]);
+  assertRemoteMatchesLocal(release);
+});
+
+test("a denied write probe stops before listing or writing even when metadata reports push=true", (context) => {
+  const release = fixture(context, { permissions: { push: true }, probeDenied: true });
+
+  const execution = runPublication(release);
+
+  assert.equal(execution.status, 1);
+  assert.match(execution.stderr, /unable to verify release write access for LYY\/memocap/);
+  assert.deepEqual(fs.readFileSync(release.log, "utf8").trim().split("\n"), [
+    `api repos/LYY/memocap/git/ref/tags/${tag}`,
+    "api repos/LYY/memocap",
+    `api --method POST -f tag_name=${tag} repos/LYY/memocap/releases/generate-notes`,
+  ]);
+  assert.equal(stateOf(release).releaseListReads, 0);
+  assert.deepEqual(writes(release), []);
+});
+
 for (const [scenarioName, options] of [
   ["the repository context read is an auth-masked not-found", { repoReadFailure: "auth-masked-not-found" }],
   ["the repository context read fails", { repoReadFailure: "failed" }],
   ["the repository context is malformed", { repoReadFailure: "malformed" }],
   ["the repository context points at another repository", { repoReadFailure: "wrong-name" }],
-  ["the token lacks push permission for draft visibility", { repoReadFailure: "no-push" }],
   ["the release listing is an auth-masked not-found", { releaseListFailure: "auth-masked-not-found" }],
   ["the release listing read fails", { releaseListFailure: "failed" }],
   ["the release listing fails after partial pagination output", { releaseListFailure: "partial" }],

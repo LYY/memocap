@@ -20,10 +20,10 @@ local deployment and operations.
 ## Install
 
 Download the native asset for your platform from the GitHub Release for
-v0.9.0, verify its SHA-256 checksum, install it on `PATH`, and check the version:
+v0.9.1, verify its SHA-256 checksum, install it on `PATH`, and check the version:
 
 ```sh
-version=0.9.0
+version=0.9.1
 target=x86_64-unknown-linux-gnu   # or aarch64-apple-darwin on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}"
@@ -52,7 +52,7 @@ Global `--repo <PATH>` selects a concrete repository instead of the working
 directory; repeat it for recall or `scope resolve`, up to eight targets. Alternatively use
 `--repository-id <ID>` for explicit ID-only selection, mutually exclusive with
 `--repo`. Writes have one target. Global `--json` returns a format-1 receipt for
-automation. Package `0.9.0`, core schema `2.3`, and receipt format `1` are
+automation. Package `0.9.1`, core schema `2.3`, and receipt format `1` are
 independent identities.
 
 ```text
@@ -265,7 +265,7 @@ non-empty legacy remote address in `MEMOCAP_ADDR`, `MEMOCAP_URL`, or
 writes, or command execution, without echoing configured values. Setting only
 `MEMOCAP_TOKEN` keeps the local target.
 
-The retired remote service and container deployment are not part of the 0.9.0
+The retired remote service and container deployment are not part of the 0.9.1
 CLI. Local copy/move fingerprints, idempotency ledger, historical source values,
 and format-1 receipt decoding remain available.
 
@@ -288,7 +288,7 @@ without changing memory IDs or placements. Schemas `2.1`, `2.0`, `1.0`,
 pre-versioned, unknown, future, and malformed databases are refused, never reset.
 Before upgrading `2.2`, make a backup with SQLite's backup API or another
 WAL-aware method. A software version change is not backup restoration; never
-restore an older backup over newer data. Package `0.9.0`, schema `2.3`, and
+restore an older backup over newer data. Package `0.9.1`, schema `2.3`, and
 receipt format `1` are independent identities.
 
 ## Comparison

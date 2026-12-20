@@ -1,6 +1,6 @@
 # Deployment and Operations
 
-Package `0.9.0` ships one local native CLI. The 0.8.0 remote HTTP service,
+Package `0.9.1` ships one local native CLI. The 0.8.0 remote HTTP service,
 `serve` command, remote operation recovery command, and container deployment
 were removed; the historical 0.8.0 remote deployment documentation remains in
 source history. This guide describes local deployment and operation.
@@ -163,8 +163,8 @@ provenance, operation ledger, and activity. Schemas `2.1`, `2.0`, `1.0`,
 pre-versioned, malformed, unknown, and future versions are refused without
 reset; there is no migration chain or older-consumer promise.
 
-The binary update from package `0.8.0` to `0.9.0` retains schema `2.3`. After
-replacing the binary, the exact `0.9.0` CLI must independently read back
+The binary update from package `0.8.0` to `0.9.1` retains schema `2.3`. After
+replacing the binary, the exact `0.9.1` CLI must independently read back
 `ready`/`2.3` with activity ready. A valid ready `2.3` database needs no schema
 preparation for this package update. It preserves database data, unrelated
 configuration, and existing permissions. `memocap status --read-only --json`

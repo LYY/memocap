@@ -10,10 +10,10 @@ memocap 是独立原生可执行文件，不依赖 Node.js、npm、插件或 Ope
 
 ## 安装
 
-从 v0.9.0 的 GitHub Release 下载对应平台的原生资产，验证 SHA-256 校验和，安装到 `PATH`，然后检查版本：
+从 v0.9.1 的 GitHub Release 下载对应平台的原生资产，验证 SHA-256 校验和，安装到 `PATH`，然后检查版本：
 
 ```sh
-version=0.9.0
+version=0.9.1
 target=x86_64-unknown-linux-gnu   # macOS arm64 使用 aarch64-apple-darwin
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}"
@@ -31,7 +31,7 @@ memocap --version
 
 下表是当前 CLI 表面。位置选择器互斥。`<PLACEMENT>` 为 `repository:<64 位小写十六进制>`、`domain:<DOMAIN>` 或 `universal`。
 
-全局 `--repo <PATH>` 选择一个具体仓库替代工作目录；在召回或 `scope resolve` 中可重复指定，最多八个目标。也可使用 `--repository-id <ID>` 进行显式仅 ID 选择，与 `--repo` 互斥。写入只有一个目标。全局 `--json` 为自动化返回格式 1 回执。包 `0.9.0`、核心模式 `2.3` 和回执格式 `1` 是三个独立身份。
+全局 `--repo <PATH>` 选择一个具体仓库替代工作目录；在召回或 `scope resolve` 中可重复指定，最多八个目标。也可使用 `--repository-id <ID>` 进行显式仅 ID 选择，与 `--repo` 互斥。写入只有一个目标。全局 `--json` 为自动化返回格式 1 回执。包 `0.9.1`、核心模式 `2.3` 和回执格式 `1` 是三个独立身份。
 
 ```text
 memocap remember [--type <TYPE>] [--tags <TAGS>] [--force] [--id <ID>] [--domain <DOMAIN> | --universal] [--topic <TOPIC>] <CONTENT>
@@ -129,7 +129,7 @@ memocap scope move --id 8 --from domain:rust/cli --to universal --yes
 
 CLI 打开本地 SQLite 数据库且不使用网络。在 `MEMOCAP_ADDR`、`MEMOCAP_URL` 或 `MEMOCAP_ADDRESS` 中设置非空旧远端地址时，命令会在目标解析、Git 配置写入或执行前被拒绝，且不回显配置值。仅设置 `MEMOCAP_TOKEN` 时保持本地目标。
 
-已退役的远端服务和容器部署不属于 0.9.0 CLI。本地复制/移动指纹、幂等账本、历史来源值和格式 1 回执解码仍然保留。
+已退役的远端服务和容器部署不属于 0.9.1 CLI。本地复制/移动指纹、幂等账本、历史来源值和格式 1 回执解码仍然保留。
 
 ## 策略边界
 
@@ -137,7 +137,7 @@ CLI 验证仓库 ID、domain 注册表、当前仓库挂载、精确位置与操
 
 ## 模式与数据丢失
 
-打开较旧数据库前请阅读 [SCHEMA-VERSIONING.md](docs/SCHEMA-VERSIONING.md)。新数据库使用 schema `2.3`；只有受支持的精确 schema `2.2` 可以升级到 `2.3`，只重建活动表及其所需索引，不改变记忆 ID 或位置。Schema `2.1`、`2.0`、`1.0`、无版本、未知、未来和畸形数据库都被拒绝，绝不重置。升级 `2.2` 前使用 SQLite 备份 API 或其他 WAL 感知方法备份。软件版本变化不是备份恢复；绝不用较旧备份覆盖较新数据。包 `0.9.0`、模式 `2.3` 和回执格式 `1` 是独立身份。
+打开较旧数据库前请阅读 [SCHEMA-VERSIONING.md](docs/SCHEMA-VERSIONING.md)。新数据库使用 schema `2.3`；只有受支持的精确 schema `2.2` 可以升级到 `2.3`，只重建活动表及其所需索引，不改变记忆 ID 或位置。Schema `2.1`、`2.0`、`1.0`、无版本、未知、未来和畸形数据库都被拒绝，绝不重置。升级 `2.2` 前使用 SQLite 备份 API 或其他 WAL 感知方法备份。软件版本变化不是备份恢复；绝不用较旧备份覆盖较新数据。包 `0.9.1`、模式 `2.3` 和回执格式 `1` 是独立身份。
 
 ## 对比
 
