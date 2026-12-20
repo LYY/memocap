@@ -121,6 +121,8 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ActivityCommand,
     },
+    /// Serve the local read-only web workbench.
+    Web,
 }
 
 #[derive(Subcommand)]

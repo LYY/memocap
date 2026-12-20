@@ -156,6 +156,7 @@ fn prepare(command: Command, options: &crate::Cli, caller: Caller) -> Result<Req
         Command::Organize { .. } => {
             bail!("command requires dedicated dispatch")
         }
+        Command::Web => bail!("command requires dedicated dispatch"),
     };
     let receipt = Receipt::new(command.name());
     Ok(Request {

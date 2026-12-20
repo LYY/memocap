@@ -121,6 +121,32 @@ impl WorkbenchRead {
         }
     }
 
+    pub fn readiness(&self) -> Result<&'static str, ReadError> {
+        let (_, version) =
+            store::strict_snapshot(&self.db_path, Duration::from_secs(5)).map_err(|e| {
+                let missing = e
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+                    || (sqlite_code(&e) == Some(rusqlite::ErrorCode::CannotOpen)
+                        && self
+                            .db_path
+                            .symlink_metadata()
+                            .is_err_and(|io| io.kind() == std::io::ErrorKind::NotFound));
+                if missing {
+                    error(ReadErrorCode::NotInitialized, "database is not initialized")
+                } else {
+                    db_error(e)
+                }
+            })?;
+        if version.needs_upgrade() {
+            return Err(error(
+                ReadErrorCode::UpgradeNeeded,
+                "schema requires upgrade",
+            ));
+        }
+        Ok("ready")
+    }
+
     fn connection(&self) -> Result<rusqlite::Connection, ReadError> {
         let (connection, version) = store::strict_snapshot(&self.db_path, Duration::from_secs(5))
             .map_err(|e| {
