@@ -1,8 +1,8 @@
 # Agent Install and Update Guide
 
-Use this guide for an authorized memocap install or update targeting package
-`0.9.1` and tag `v0.9.1`. memocap is a native CLI binary; keep the installed
-binary and the exact release tag aligned. This contract does not claim
+Use this guide for an authorized memocap install or update targeting a selected
+published release. memocap is a native CLI binary; keep the installed binary
+and the exact release tag aligned. This contract does not claim
 publication, a local update, or runtime verification. See
 [Install and Update](INSTALL.md) for the human guide.
 
@@ -14,10 +14,15 @@ unrelated tools, or cleanup of user files outside the agreed scope. Never run
 destructive commands such as `sudo`, global package removal, or database reset
 without separate authorization.
 
-Supported targets are only:
+Supported Rust build targets and future release asset names are:
 
-- `x86_64-unknown-linux-gnu`
-- `aarch64-apple-darwin` (macOS arm64)
+- `x86_64-unknown-linux-gnu` (Linux x86_64): `memocap-linux-x86_64`
+- `aarch64-apple-darwin` (macOS arm64): `memocap-macos-arm64`
+
+Published v0.9.1 and v0.9.2 instead use `memocap-x86_64-unknown-linux-gnu`
+and `memocap-aarch64-apple-darwin`. Each binary has a corresponding `.sha256`
+manifest. Confirm the actual asset names for the selected tag before downloading;
+do not derive release asset names from Rust targets or change historical assets.
 
 ```sh
 uname -s
@@ -36,15 +41,18 @@ Download the platform asset and its `.sha256` manifest from the release URL,
 verify the checksum, install the binary into a directory on `PATH`, and confirm
 the reported version:
 
+The example installs published v0.9.2. For a later release, set `version`
+and `asset` together from its published asset list.
+
 ```sh
-version=0.9.1
-target=x86_64-unknown-linux-gnu   # aarch64-apple-darwin on macOS arm64
+version=0.9.2
+asset=memocap-x86_64-unknown-linux-gnu   # memocap-aarch64-apple-darwin on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
-curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}" &&
-  curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256" &&
-  shasum -a 256 --check "memocap-${target}.sha256" &&
-  install -m 0755 "memocap-${target}" "$HOME/.local/bin/memocap" &&
+curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
+  curl --fail --location --silent --show-error -o "${asset}.sha256" "${base}/${asset}.sha256" &&
+  shasum -a 256 --check "${asset}.sha256" &&
+  install -m 0755 "$asset" "$HOME/.local/bin/memocap" &&
   "$HOME/.local/bin/memocap" --version
 ```
 

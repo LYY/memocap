@@ -87,10 +87,10 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            asset: memocap-x86_64-unknown-linux-gnu
+            asset: memocap-linux-x86_64
           - os: macos-latest
             target: aarch64-apple-darwin
-            asset: memocap-aarch64-apple-darwin
+            asset: memocap-macos-arm64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -154,8 +154,8 @@ jobs:
         run: |
           set -euo pipefail
           assets=(
-            memocap-x86_64-unknown-linux-gnu
-            memocap-aarch64-apple-darwin
+            memocap-linux-x86_64
+            memocap-macos-arm64
           )
           release_files=()
           shopt -s nullglob
@@ -213,7 +213,7 @@ jobs:
             local release="$1" remote
             while IFS= read -r -d '' remote; do
               case "$remote" in
-                memocap-x86_64-unknown-linux-gnu|memocap-aarch64-apple-darwin|memocap-x86_64-unknown-linux-gnu.sha256|memocap-aarch64-apple-darwin.sha256) ;;
+                memocap-linux-x86_64|memocap-macos-arm64|memocap-linux-x86_64.sha256|memocap-macos-arm64.sha256) ;;
                 *) echo "unexpected release asset: $remote" >&2; return 1 ;;
               esac
             done < <(jq -j '.assets[] | .name, "\u0000"' <<< "$release")

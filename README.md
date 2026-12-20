@@ -19,25 +19,31 @@ local deployment and operations.
 
 ## Install
 
-Download the native asset for your platform from the GitHub Release for
-v0.9.1, verify its SHA-256 checksum, install it on `PATH`, and check the version:
+Choose a published [GitHub Release](https://github.com/LYY/memocap/releases)
+and its native asset for your platform. Future releases using the new naming
+contract publish `memocap-linux-x86_64` and `memocap-macos-arm64`, each with a
+same-named `.sha256` manifest. Published v0.9.1 and v0.9.2 retain their original
+asset names, `memocap-x86_64-unknown-linux-gnu` and
+`memocap-aarch64-apple-darwin`.
+
+For example, install v0.9.2 as shown below. For a later release, set both
+`version` and `asset` to the selected release version and actual asset name.
 
 ```sh
-version=0.9.1
-target=x86_64-unknown-linux-gnu   # or aarch64-apple-darwin on macOS arm64
+version=0.9.2
+asset=memocap-x86_64-unknown-linux-gnu   # or memocap-aarch64-apple-darwin on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
-curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}"
-curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256"
-shasum -a 256 --check "memocap-${target}.sha256"   # sha256sum on Linux
-install -m 0755 "memocap-${target}" "$HOME/.local/bin/memocap"
-memocap --version
+# On Linux, use sha256sum --check if shasum is unavailable.
+curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
+  curl --fail --location --silent --show-error -o "${asset}.sha256" "${base}/${asset}.sha256" &&
+  shasum -a 256 --check "${asset}.sha256" &&
+  install -m 0755 "$asset" "$HOME/.local/bin/memocap" &&
+  memocap --version
 ```
 
-Requires macOS arm64 or Linux x86_64. The release publishes exactly two native
-binaries, `memocap-x86_64-unknown-linux-gnu` and
-`memocap-aarch64-apple-darwin`, with a `.sha256` manifest for each. A downloaded
-binary is the complete CLI; there is no plugin, skill, launcher, installer
-script, or package manager step to run. See [the installation guide](docs/INSTALL.md)
+Requires macOS arm64 or Linux x86_64. A downloaded binary is the complete CLI;
+there is no plugin, skill, launcher, installer script, or package manager step
+to run. See [the installation guide](docs/INSTALL.md)
 for data locations, upgrades, backups, and recovery, and
 [the release trust contract](docs/RELEASE-TRUST.md) for release
 verification.
@@ -52,7 +58,7 @@ Global `--repo <PATH>` selects a concrete repository instead of the working
 directory; repeat it for recall or `scope resolve`, up to eight targets. Alternatively use
 `--repository-id <ID>` for explicit ID-only selection, mutually exclusive with
 `--repo`. Writes have one target. Global `--json` returns a format-1 receipt for
-automation. Package `0.9.1`, core schema `2.3`, and receipt format `1` are
+automation. Package version, core schema `2.3`, and receipt format `1` are
 independent identities.
 
 ```text
@@ -265,7 +271,7 @@ non-empty legacy remote address in `MEMOCAP_ADDR`, `MEMOCAP_URL`, or
 writes, or command execution, without echoing configured values. Setting only
 `MEMOCAP_TOKEN` keeps the local target.
 
-The retired remote service and container deployment are not part of the 0.9.1
+The retired remote service and container deployment are not part of the native
 CLI. Local copy/move fingerprints, idempotency ledger, historical source values,
 and format-1 receipt decoding remain available.
 
@@ -288,7 +294,7 @@ without changing memory IDs or placements. Schemas `2.1`, `2.0`, `1.0`,
 pre-versioned, unknown, future, and malformed databases are refused, never reset.
 Before upgrading `2.2`, make a backup with SQLite's backup API or another
 WAL-aware method. A software version change is not backup restoration; never
-restore an older backup over newer data. Package `0.9.1`, schema `2.3`, and
+restore an older backup over newer data. Package version, schema `2.3`, and
 receipt format `1` are independent identities.
 
 ## Comparison

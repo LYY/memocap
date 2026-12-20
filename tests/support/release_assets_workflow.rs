@@ -11,7 +11,7 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
         "GH_TOKEN: ${{ github.token }}",
         "TAG: ${{ needs.validate.outputs.tag }}",
         "TAG_SHA: ${{ needs.validate.outputs.sha }}",
-        "assets=(\n            memocap-x86_64-unknown-linux-gnu\n            memocap-aarch64-apple-darwin\n          )",
+        "assets=(\n            memocap-linux-x86_64\n            memocap-macos-arm64\n          )",
         "present=(release-assets/*)",
         "[ \"${#present[@]}\" -ne 4 ]",
         "if [ ! -f \"$path\" ] || [ -L \"$path\" ]; then",
@@ -30,7 +30,7 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
         "verify_known_assets() {",
         "while IFS= read -r -d '' remote; do",
         "done < <(jq -j '.assets[] | .name, \"\\u0000\"' <<< \"$release\")",
-        "memocap-x86_64-unknown-linux-gnu|memocap-aarch64-apple-darwin|memocap-x86_64-unknown-linux-gnu.sha256|memocap-aarch64-apple-darwin.sha256) ;;",
+        "memocap-linux-x86_64|memocap-macos-arm64|memocap-linux-x86_64.sha256|memocap-macos-arm64.sha256) ;;",
         "release_lookup() {",
         "[ -n \"${GH_TOKEN:-}\" ]",
         "repository=\"$(gh api \"repos/$GITHUB_REPOSITORY\")\"",
@@ -73,10 +73,7 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
         require(release, required)?;
     }
 
-    for asset in [
-        "memocap-x86_64-unknown-linux-gnu",
-        "memocap-aarch64-apple-darwin",
-    ] {
+    for asset in ["memocap-linux-x86_64", "memocap-macos-arm64"] {
         require(release, asset)?;
         require(release, &format!("{asset}.sha256"))?;
     }

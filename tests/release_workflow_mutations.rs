@@ -105,8 +105,8 @@ fn release_contract_rejects_native_build_and_smoke_mutations() {
             "subject-path: ${{ matrix.asset }}",
             "subject-path: ${{ matrix.asset }}.sha256",
         ),
-        ("asset: memocap-x86_64-unknown-linux-gnu", "asset: linux"),
-        ("asset: memocap-aarch64-apple-darwin", "asset: macos"),
+        ("asset: memocap-linux-x86_64", "asset: memocap-x86_64-unknown-linux-gnu"),
+        ("asset: memocap-macos-arm64", "asset: memocap-aarch64-apple-darwin"),
         (
             "ref: ${{ needs.validate.outputs.sha }}",
             "ref: ${{ github.sha }}",

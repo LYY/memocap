@@ -17,12 +17,16 @@ is not a release failure or evidence that the binding is unbound.
 The current release contract is `.github/workflows/release.yml`:
 
 - it validates the tag against Cargo metadata (`Cargo.toml` version);
-- it builds exactly `memocap-x86_64-unknown-linux-gnu` and
-  `memocap-aarch64-apple-darwin` from the tagged commit and publishes each with
-  its `.sha256` manifest;
+- it builds Rust targets `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`
+  from the tagged commit, publishing them as `memocap-linux-x86_64` and
+  `memocap-macos-arm64` respectively, each with its `.sha256` manifest;
 - it reuses an existing asset only when the downloaded content matches the
   fresh build, refuses conflicting assets, and verifies the full asset set by
   independent download after publication.
+
+The new asset names apply only to future releases. Preserve published v0.9.1
+and v0.9.2, including their tags and original asset names; do not rename,
+replace, or republish them.
 
 The sole release acceptance evidence is a successful release workflow run
 covering asset whitelist, checksum, provenance, and conflict checks, as

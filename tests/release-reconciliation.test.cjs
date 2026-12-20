@@ -9,8 +9,8 @@ const path = require("node:path");
 const test = require("node:test");
 
 const assets = [
-  "memocap-x86_64-unknown-linux-gnu",
-  "memocap-aarch64-apple-darwin",
+  "memocap-linux-x86_64",
+  "memocap-macos-arm64",
 ];
 const tag = "v0.9.0";
 const tagSha = "0123456789012345678901234567890123456789";
