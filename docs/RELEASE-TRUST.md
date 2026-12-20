@@ -9,7 +9,7 @@ release chain.
 
 ## Published assets
 
-A release for tag `v0.9.0` builds from the exact tagged source commit and
+A release for tag `v0.9.1` builds from the exact tagged source commit and
 publishes exactly four assets:
 
 - `memocap-x86_64-unknown-linux-gnu`
@@ -31,7 +31,7 @@ Download the binary and its `.sha256` manifest from the same GitHub Release,
 then verify the checksum before running the binary:
 
 ```sh
-version=0.9.0
+version=0.9.1
 target=x86_64-unknown-linux-gnu
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.

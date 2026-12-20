@@ -1,5 +1,7 @@
 use super::{before, require};
 
+const WRITE_PROBE: &str = r#"gh api --method POST -f tag_name="$TAG" "repos/$GITHUB_REPOSITORY/releases/generate-notes" >/dev/null || { echo "unable to verify release write access for $GITHUB_REPOSITORY" >&2; return 1; }"#;
+
 pub(super) fn validate(release: &str) -> Result<(), String> {
     for required in [
         "actions/download-artifact@v8",
@@ -33,7 +35,7 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
         "[ -n \"${GH_TOKEN:-}\" ]",
         "repository=\"$(gh api \"repos/$GITHUB_REPOSITORY\")\"",
         "[ \"$(jq -r '.full_name' <<< \"$repository\")\" = \"$GITHUB_REPOSITORY\" ]",
-        "[ \"$(jq -r '.permissions.push' <<< \"$repository\")\" = true ]",
+        WRITE_PROBE,
         "listing=\"$(gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/releases?per_page=100\")\"",
         "if (type == \"array\" and length > 0 and all(.[]; type == \"array\")) then .",
         "all($releases[]; type == \"object\" and (.tag_name | type) == \"string\")",
@@ -79,6 +81,9 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
         require(release, &format!("{asset}.sha256"))?;
     }
 
+    if release.contains(".permissions.push") {
+        return Err("repository push metadata cannot verify release write access".to_owned());
+    }
     if release.matches("gh release create").count() != 1
         || release.matches("gh release upload").count() != 1
     {
@@ -127,11 +132,11 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
     before(
         release,
         "[ \"$(jq -r '.full_name' <<< \"$repository\")\" = \"$GITHUB_REPOSITORY\" ]",
-        "[ \"$(jq -r '.permissions.push' <<< \"$repository\")\" = true ]",
+        WRITE_PROBE,
     )?;
     before(
         release,
-        "[ \"$(jq -r '.permissions.push' <<< \"$repository\")\" = true ]",
+        WRITE_PROBE,
         "listing=\"$(gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/releases?per_page=100\")\"",
     )?;
     before(

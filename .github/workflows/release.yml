@@ -228,10 +228,7 @@ jobs:
               echo "release token repository context does not match $GITHUB_REPOSITORY" >&2
               return 1
             }
-            [ "$(jq -r '.permissions.push' <<< "$repository")" = true ] || {
-              echo "release token lacks push permission for $GITHUB_REPOSITORY" >&2
-              return 1
-            }
+            gh api --method POST -f tag_name="$TAG" "repos/$GITHUB_REPOSITORY/releases/generate-notes" >/dev/null || { echo "unable to verify release write access for $GITHUB_REPOSITORY" >&2; return 1; }
             listing="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")" || {
               echo "unable to read complete release listing for $GITHUB_REPOSITORY" >&2
               return 1

@@ -1,7 +1,7 @@
 # Agent Install and Update Guide
 
 Use this guide for an authorized memocap install or update targeting package
-`0.9.0` and tag `v0.9.0`. memocap is a native CLI binary; keep the installed
+`0.9.1` and tag `v0.9.1`. memocap is a native CLI binary; keep the installed
 binary and the exact release tag aligned. This contract does not claim
 publication, a local update, or runtime verification. See
 [Install and Update](INSTALL.md) for the human guide.
@@ -37,7 +37,7 @@ verify the checksum, install the binary into a directory on `PATH`, and confirm
 the reported version:
 
 ```sh
-version=0.9.0
+version=0.9.1
 target=x86_64-unknown-linux-gnu   # aarch64-apple-darwin on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
