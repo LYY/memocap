@@ -174,8 +174,10 @@ jobs:
               echo "empty release asset: $asset" >&2; exit 1
             fi
             digest="$(sha256sum "$binary" | awk '{print $1}')"
-            manifest="$(tr -d '\r\n' < "$checksum")"
-            [ "$manifest" = "$digest  $asset" ] || { echo "checksum manifest does not match $asset" >&2; exit 1; }
+            if ! printf '%s  %s\n' "$digest" "$asset" | cmp --silent - "$checksum"; then
+              echo "checksum manifest does not match $asset" >&2
+              exit 1
+            fi
             release_files+=("$binary" "$checksum")
           done
           expected_names="$(printf '%s\n' "${release_files[@]##*/}" | sort)"

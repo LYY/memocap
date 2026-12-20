@@ -177,8 +177,8 @@ fn release_contract_rejects_publication_and_reconciliation_mutations() {
             "if [ ! -f \"$binary\" ]; then",
         ),
         (
-            "[ \"$manifest\" = \"$digest  $asset\" ]",
-            "true # accept untrusted checksum",
+            r#"if ! printf '%s  %s\n' "$digest" "$asset" | cmp --silent - "$checksum"; then"#,
+            "if false; then # accept untrusted checksum",
         ),
         (
             "[ \"$(remote_tag_sha)\" = \"$TAG_SHA\" ]\n\n          verify_release()",

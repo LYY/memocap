@@ -14,7 +14,7 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
         "[ \"${#present[@]}\" -ne 4 ]",
         "if [ ! -f \"$path\" ] || [ -L \"$path\" ]; then",
         "if [ ! -f \"$binary\" ] || [ ! -f \"$checksum\" ]; then",
-        "[ \"$manifest\" = \"$digest  $asset\" ]",
+        r#"if ! printf '%s  %s\n' "$digest" "$asset" | cmp --silent - "$checksum"; then"#,
         "expected_names=\"$(printf '%s\\n' \"${release_files[@]##*/}\" | sort)\"",
         "remote_tag_sha() {",
         "gh api \"repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG\"",
@@ -111,7 +111,7 @@ pub(super) fn validate(release: &str) -> Result<(), String> {
 
     before(
         release,
-        "[ \"$manifest\" = \"$digest  $asset\" ]",
+        r#"if ! printf '%s  %s\n' "$digest" "$asset" | cmp --silent - "$checksum"; then"#,
         "[ \"$(remote_tag_sha)\" = \"$TAG_SHA\" ]",
     )?;
     before(

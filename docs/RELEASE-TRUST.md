@@ -34,10 +34,12 @@ then verify the checksum before running the binary:
 version=0.9.0
 target=x86_64-unknown-linux-gnu
 base="https://github.com/LYY/memocap/releases/download/v${version}"
-curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}"
-curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256"
-shasum -a 256 --check "memocap-${target}.sha256"   # sha256sum on Linux
-./"memocap-${target}" --version
+# On Linux, use sha256sum --check if shasum is unavailable.
+curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}" &&
+  curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256" &&
+  shasum -a 256 --check "memocap-${target}.sha256" &&
+  chmod +x "memocap-${target}" &&
+  ./"memocap-${target}" --version
 ```
 
 A checksum mismatch or unexpected version output is a stop condition. The

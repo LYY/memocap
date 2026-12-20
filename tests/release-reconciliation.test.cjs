@@ -566,6 +566,36 @@ for (const [scenarioName, options] of [
   });
 }
 
+const linuxChecksum = `${assets[0]}.sha256`;
+for (const [scenarioName, options, expectedWrite] of [
+  ["a new release", {}, { type: "create", names: expectedNames() }],
+  [
+    "a release missing the Linux checksum",
+    { partial: expectedNames().filter((name) => name !== linuxChecksum) },
+    { type: "upload", names: [linuxChecksum] },
+  ],
+]) {
+  test(`rejects a split digest before any API call and recovers on retry for ${scenarioName}`, (context) => {
+    const release = fixture(context, options);
+    const checksum = path.join(release.releaseAssets, linuxChecksum);
+    const raw = fs.readFileSync(checksum, "utf8");
+    fs.writeFileSync(checksum, `${raw.slice(0, 32)}\n${raw.slice(32)}`);
+
+    const rejected = runPublication(release);
+
+    assert.notEqual(rejected.status, 0);
+    assert.deepEqual(writes(release), []);
+    assert.equal(fs.existsSync(release.log), false);
+
+    fs.writeFileSync(checksum, raw);
+    const repaired = runPublication(release);
+
+    assert.equal(repaired.status, 0, publicationFailureDetails(repaired, release));
+    assert.deepEqual(writes(release), [expectedWrite]);
+    assertRemoteMatchesLocal(release);
+  });
+}
+
 for (const [scenarioName, options] of [
   [
     "a tag whose commit differs from the validated source",
