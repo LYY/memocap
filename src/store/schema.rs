@@ -80,6 +80,58 @@ pub(crate) fn open(path: &Path, timeout: Duration) -> Result<(Connection, super:
     Ok((connection, lifecycle))
 }
 
+/// Open an existing 2.3 database for a narrowly scoped maintenance operation.
+/// This deliberately never creates directories, initializes schema, or runs a migration.
+pub(crate) fn open_existing_writable(path: &Path, timeout: Duration) -> Result<Connection> {
+    let resolved = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?
+        .join(
+            path.file_name()
+                .ok_or_else(|| anyhow::anyhow!("database path needs a filename"))?,
+        );
+    let connection = Connection::open_with_flags(
+        resolved,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    connection.busy_timeout(timeout)?;
+    connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+    Ok(connection)
+}
+
+pub(crate) fn validate_existing_transaction(connection: &Connection) -> Result<()> {
+    let version = validate(connection)?;
+    ensure!(
+        version == (SchemaVersion { major: 2, minor: 3 }),
+        "unsupported schema for maintenance"
+    );
+    for object in structure::objects(connection)? {
+        if matches!(
+            (object.kind.as_str(), object.name.as_str()),
+            ("table", "activity_events") | ("index", "activity_retention")
+        ) {
+            continue;
+        }
+        let dependency = lex::tokens(&object.sql)?.iter().any(|token| match token {
+            lex::Token::Word(name) | lex::Token::String(name) => {
+                name.eq_ignore_ascii_case("activity_events")
+            }
+            lex::Token::Symbol(_) => false,
+        });
+        ensure!(
+            !object.table.eq_ignore_ascii_case("activity_events") && !dependency,
+            "unsupported activity dependency"
+        );
+    }
+    let inward:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f WHERE s.type='table' AND f.[table]='activity_events' COLLATE NOCASE)",[],|r|r.get(0))?;
+    ensure!(!inward, "unsupported activity foreign key");
+    Ok(())
+}
+
 fn prepare(connection: &mut Connection) -> Result<super::SchemaLifecycle> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let lifecycle = if structure::objects(&transaction)?.is_empty() {
