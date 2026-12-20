@@ -8,12 +8,8 @@ pub(super) fn validate(binaries: &str) -> Result<(), String> {
         "dtolnay/rust-toolchain@stable",
         "toolchain: 1.88.0",
         "targets: ${{ matrix.target }}",
-        "- os: ubuntu-latest",
-        "target: x86_64-unknown-linux-gnu",
-        "asset: memocap-x86_64-unknown-linux-gnu",
-        "- os: macos-latest",
-        "target: aarch64-apple-darwin",
-        "asset: memocap-aarch64-apple-darwin",
+        "- os: ubuntu-latest\n            target: x86_64-unknown-linux-gnu\n            asset: memocap-x86_64-unknown-linux-gnu\n",
+        "- os: macos-latest\n            target: aarch64-apple-darwin\n            asset: memocap-aarch64-apple-darwin\n",
         "- name: Build",
         "cargo build --release --locked --target ${{ matrix.target }} --bin memocap",
         "- name: Smoke native binary",
@@ -33,9 +29,9 @@ pub(super) fn validate(binaries: &str) -> Result<(), String> {
         "cp \"target/${{ matrix.target }}/release/memocap\" \"$asset\"",
         "digest=\"$(sha256sum \"$asset\" | awk '{print $1}')\"",
         "printf '%s  %s\\n' \"$digest\" \"$asset\" > \"$asset.sha256\"",
-        "actions/upload-artifact@v7",
+        "      - uses: actions/attest@v4\n        with:\n          subject-path: ${{ matrix.asset }}\n      - uses: actions/upload-artifact@v7\n",
         "name: release-${{ matrix.target }}",
-        "${{ matrix.asset }}.sha256",
+        "path: |\n            ${{ matrix.asset }}\n            ${{ matrix.asset }}.sha256\n",
         "if-no-files-found: error",
     ] {
         require(binaries, required)?;
@@ -57,10 +53,8 @@ pub(super) fn validate(binaries: &str) -> Result<(), String> {
         "- name: Smoke native binary",
         "- name: Stage native asset",
     )?;
-    before(
-        binaries,
-        "- name: Stage native asset",
-        "actions/upload-artifact@v7",
-    )?;
+    before(binaries, "- name: Stage native asset", "actions/attest@v4")?;
+    before(binaries, "> \"$asset.sha256\"", "actions/attest@v4")?;
+    before(binaries, "actions/attest@v4", "actions/upload-artifact@v7")?;
     Ok(())
 }
