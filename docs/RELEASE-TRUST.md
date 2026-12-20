@@ -9,13 +9,24 @@ release chain.
 
 ## Published assets
 
-A release for tag `v0.9.1` builds from the exact tagged source commit and
-publishes exactly four assets:
+Future releases using this naming contract build from the exact tagged source
+commit and publish exactly four assets:
+
+- `memocap-linux-x86_64`
+- `memocap-linux-x86_64.sha256`
+- `memocap-macos-arm64`
+- `memocap-macos-arm64.sha256`
+
+The Rust build targets are unchanged: `x86_64-unknown-linux-gnu` and
+`aarch64-apple-darwin`. Published v0.9.1 and v0.9.2 retain their original four
+assets:
 
 - `memocap-x86_64-unknown-linux-gnu`
 - `memocap-x86_64-unknown-linux-gnu.sha256`
 - `memocap-aarch64-apple-darwin`
 - `memocap-aarch64-apple-darwin.sha256`
+
+Do not rename, replace, or republish those historical releases or move their tags.
 
 Each `.sha256` manifest contains the SHA-256 digest and file name of its
 binary in `sha256sum --check` format. No Windows asset, npm tarball, installer
@@ -30,16 +41,19 @@ complete asset set after publication.
 Download the binary and its `.sha256` manifest from the same GitHub Release,
 then verify the checksum before running the binary:
 
+This example uses published v0.9.2. For a later release, select `version` and
+`asset` together from its published asset list.
+
 ```sh
-version=0.9.1
-target=x86_64-unknown-linux-gnu
+version=0.9.2
+asset=memocap-x86_64-unknown-linux-gnu   # memocap-aarch64-apple-darwin on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
-curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}" &&
-  curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256" &&
-  shasum -a 256 --check "memocap-${target}.sha256" &&
-  chmod +x "memocap-${target}" &&
-  ./"memocap-${target}" --version
+curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
+  curl --fail --location --silent --show-error -o "${asset}.sha256" "${base}/${asset}.sha256" &&
+  shasum -a 256 --check "${asset}.sha256" &&
+  chmod +x "$asset" &&
+  ./"$asset" --version
 ```
 
 A checksum mismatch or unexpected version output is a stop condition. The

@@ -10,28 +10,29 @@ memocap 是独立原生可执行文件，不依赖 Node.js、npm、插件或 Ope
 
 ## 安装
 
-从 v0.9.1 的 GitHub Release 下载对应平台的原生资产，验证 SHA-256 校验和，安装到 `PATH`，然后检查版本：
+选择已发布的 [GitHub Release](https://github.com/LYY/memocap/releases) 及对应平台的原生资产。采用新命名契约的未来发布使用 `memocap-linux-x86_64` 与 `memocap-macos-arm64`，各自附带同名派生的 `.sha256` 清单。已发布的 v0.9.1 和 v0.9.2 仍使用原始资产名 `memocap-x86_64-unknown-linux-gnu` 与 `memocap-aarch64-apple-darwin`。
+
+以下以安装 v0.9.2 为例。安装后续版本时，将 `version` 和 `asset` 同时替换为选定的发布版本及实际资产名。
 
 ```sh
-version=0.9.1
-target=x86_64-unknown-linux-gnu   # macOS arm64 使用 aarch64-apple-darwin
+version=0.9.2
+asset=memocap-x86_64-unknown-linux-gnu   # macOS arm64 使用 memocap-aarch64-apple-darwin
 base="https://github.com/LYY/memocap/releases/download/v${version}"
-curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}"
-curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256"
-shasum -a 256 --check "memocap-${target}.sha256"   # Linux 使用 sha256sum
-install -m 0755 "memocap-${target}" "$HOME/.local/bin/memocap"
-memocap --version
+# Linux 上若没有 shasum，使用 sha256sum --check。
+curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
+  curl --fail --location --silent --show-error -o "${asset}.sha256" "${base}/${asset}.sha256" &&
+  shasum -a 256 --check "${asset}.sha256" &&
+  install -m 0755 "$asset" "$HOME/.local/bin/memocap" &&
+  memocap --version
 ```
 
-要求 macOS arm64 或 Linux x86_64。发布只提供两个原生二进制：
-`memocap-x86_64-unknown-linux-gnu` 与 `memocap-aarch64-apple-darwin`，各自附带
-`.sha256` 清单。下载的二进制就是完整 CLI，不需要插件、skill、launcher、安装器脚本或包管理器步骤。数据位置、升级、备份与恢复见[安装指南](docs/INSTALL.md)，发布验证见[发布信任契约](docs/RELEASE-TRUST.md)。
+要求 macOS arm64 或 Linux x86_64。下载的二进制就是完整 CLI，不需要插件、skill、launcher、安装器脚本或包管理器步骤。数据位置、升级、备份与恢复见[安装指南](docs/INSTALL.md)，发布验证见[发布信任契约](docs/RELEASE-TRUST.md)。
 
 ## 命令矩阵
 
 下表是当前 CLI 表面。位置选择器互斥。`<PLACEMENT>` 为 `repository:<64 位小写十六进制>`、`domain:<DOMAIN>` 或 `universal`。
 
-全局 `--repo <PATH>` 选择一个具体仓库替代工作目录；在召回或 `scope resolve` 中可重复指定，最多八个目标。也可使用 `--repository-id <ID>` 进行显式仅 ID 选择，与 `--repo` 互斥。写入只有一个目标。全局 `--json` 为自动化返回格式 1 回执。包 `0.9.1`、核心模式 `2.3` 和回执格式 `1` 是三个独立身份。
+全局 `--repo <PATH>` 选择一个具体仓库替代工作目录；在召回或 `scope resolve` 中可重复指定，最多八个目标。也可使用 `--repository-id <ID>` 进行显式仅 ID 选择，与 `--repo` 互斥。写入只有一个目标。全局 `--json` 为自动化返回格式 1 回执。包版本、核心模式 `2.3` 和回执格式 `1` 是三个独立身份。
 
 ```text
 memocap remember [--type <TYPE>] [--tags <TAGS>] [--force] [--id <ID>] [--domain <DOMAIN> | --universal] [--topic <TOPIC>] <CONTENT>
@@ -129,7 +130,7 @@ memocap scope move --id 8 --from domain:rust/cli --to universal --yes
 
 CLI 打开本地 SQLite 数据库且不使用网络。在 `MEMOCAP_ADDR`、`MEMOCAP_URL` 或 `MEMOCAP_ADDRESS` 中设置非空旧远端地址时，命令会在目标解析、Git 配置写入或执行前被拒绝，且不回显配置值。仅设置 `MEMOCAP_TOKEN` 时保持本地目标。
 
-已退役的远端服务和容器部署不属于 0.9.1 CLI。本地复制/移动指纹、幂等账本、历史来源值和格式 1 回执解码仍然保留。
+已退役的远端服务和容器部署不属于当前原生 CLI。本地复制/移动指纹、幂等账本、历史来源值和格式 1 回执解码仍然保留。
 
 ## 策略边界
 
@@ -137,7 +138,7 @@ CLI 验证仓库 ID、domain 注册表、当前仓库挂载、精确位置与操
 
 ## 模式与数据丢失
 
-打开较旧数据库前请阅读 [SCHEMA-VERSIONING.md](docs/SCHEMA-VERSIONING.md)。新数据库使用 schema `2.3`；只有受支持的精确 schema `2.2` 可以升级到 `2.3`，只重建活动表及其所需索引，不改变记忆 ID 或位置。Schema `2.1`、`2.0`、`1.0`、无版本、未知、未来和畸形数据库都被拒绝，绝不重置。升级 `2.2` 前使用 SQLite 备份 API 或其他 WAL 感知方法备份。软件版本变化不是备份恢复；绝不用较旧备份覆盖较新数据。包 `0.9.1`、模式 `2.3` 和回执格式 `1` 是独立身份。
+打开较旧数据库前请阅读 [SCHEMA-VERSIONING.md](docs/SCHEMA-VERSIONING.md)。新数据库使用 schema `2.3`；只有受支持的精确 schema `2.2` 可以升级到 `2.3`，只重建活动表及其所需索引，不改变记忆 ID 或位置。Schema `2.1`、`2.0`、`1.0`、无版本、未知、未来和畸形数据库都被拒绝，绝不重置。升级 `2.2` 前使用 SQLite 备份 API 或其他 WAL 感知方法备份。软件版本变化不是备份恢复；绝不用较旧备份覆盖较新数据。包版本、模式 `2.3` 和回执格式 `1` 是独立身份。
 
 ## 对比
 

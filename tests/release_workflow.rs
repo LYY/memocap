@@ -79,10 +79,10 @@ fn release_workflow_smokes_two_native_platforms_and_publishes_their_assets() {
         "- name: Smoke native binary",
         "gh release create \"$TAG\"",
         "gh release upload \"$TAG\"",
-        "memocap-x86_64-unknown-linux-gnu",
-        "memocap-aarch64-apple-darwin",
-        "memocap-x86_64-unknown-linux-gnu.sha256",
-        "memocap-aarch64-apple-darwin.sha256",
+        "memocap-linux-x86_64",
+        "memocap-macos-arm64",
+        "memocap-linux-x86_64.sha256",
+        "memocap-macos-arm64.sha256",
     ] {
         assert!(workflow.contains(required), "missing {required}");
     }

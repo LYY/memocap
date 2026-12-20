@@ -1,7 +1,7 @@
 # Install and Update
 
-This guide targets package `0.9.1` and Git tag `v0.9.1`. memocap is a single
-native CLI executable. Installation and updates use the GitHub Release assets.
+memocap is a single native CLI executable. Installation and updates use the
+assets of a selected published GitHub Release.
 The current native release has no OpenCode plugin, managed skill, launcher,
 installer script, or package manager step; historical npm releases and trust
 configuration remain preserved. These instructions define the target contract;
@@ -13,11 +13,15 @@ they do not claim publication, a local update, or runtime verification.
 - No Node.js, npm, opencode host, background service, or network service is
   required.
 
-The release publishes exactly two native binaries, each with a `.sha256`
-manifest:
+Future releases using the new naming contract publish exactly two native
+binaries, each with a `.sha256` manifest:
 
-- `memocap-x86_64-unknown-linux-gnu`
-- `memocap-aarch64-apple-darwin`
+- Linux x86_64: `memocap-linux-x86_64`
+- macOS arm64: `memocap-macos-arm64`
+
+Published v0.9.1 and v0.9.2 retain their original asset names:
+`memocap-x86_64-unknown-linux-gnu` and `memocap-aarch64-apple-darwin`, with their
+corresponding `.sha256` manifests.
 
 Windows is not a supported target.
 
@@ -26,15 +30,19 @@ Windows is not a supported target.
 Choose the asset for your platform, download it with its checksum manifest,
 verify it, install it on `PATH`, and check the version:
 
+The example uses the published v0.9.2 release. For a later release, select its
+published version and actual asset name together from the
+[GitHub Releases page](https://github.com/LYY/memocap/releases).
+
 ```sh
-version=0.9.1
-target=x86_64-unknown-linux-gnu   # aarch64-apple-darwin on macOS arm64
+version=0.9.2
+asset=memocap-x86_64-unknown-linux-gnu   # memocap-aarch64-apple-darwin on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
-curl --fail --location --silent --show-error -o "memocap-${target}" "${base}/memocap-${target}" &&
-  curl --fail --location --silent --show-error -o "memocap-${target}.sha256" "${base}/memocap-${target}.sha256" &&
-  shasum -a 256 --check "memocap-${target}.sha256" &&
-  install -m 0755 "memocap-${target}" "$PATH_DIR/memocap" &&
+curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
+  curl --fail --location --silent --show-error -o "${asset}.sha256" "${base}/${asset}.sha256" &&
+  shasum -a 256 --check "${asset}.sha256" &&
+  install -m 0755 "$asset" "$PATH_DIR/memocap" &&
   "$PATH_DIR/memocap" --version
 ```
 
@@ -63,7 +71,7 @@ version is verified. Back up an existing database with SQLite's backup API or
 another WAL-aware method before upgrading; a raw file copy can omit committed
 WAL data.
 
-Package `0.9.1`, database schema `2.3`, and receipt format `1` are separate
+Package version, database schema `2.3`, and receipt format `1` are separate
 identities. New databases use schema `2.3`. Only the exact schema `2.2` can
 upgrade to `2.3`; that preparation rebuilds only the activity table and its
 required index and preserves memory IDs, placements, domains, provenance,
