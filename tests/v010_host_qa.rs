@@ -214,8 +214,9 @@ fn write_matches(r: &Value, id: i64, update: Option<i64>, after: &State) -> bool
         && contains_exact(r, &[id], after)
         && r["searched_placements"] == json!([after.rows[&id].scope])
 }
-fn repo_only(f: &Fixture) {
+fn repo_only(f: &Fixture) -> Value {
     let cwd = &f.repos.console;
+    let before = State::load(f);
     let scope = f.json(cwd, &["scope", "resolve", "--json"], true);
     let repo = scope["targets"][0]["repository_id"].as_str().unwrap();
     let r = f.json(
@@ -238,55 +239,72 @@ fn repo_only(f: &Fixture) {
             && r["returned_ids"] == json!([])
             && r["results"] == json!([])
     );
+    let after = State::load(f);
+    assert!(before.core == after.core);
+    json!({"source":"independent-cli","command":{"verb":"recall","placement":repo,"match_any":true,"json":true},"receipt":receipt_extract(&r,&fixture_placements(f)),"db_before_sha256":before.core,"db_after_sha256":after.core})
 }
 fn names(text: &str, id: i64, scope: &str) -> bool {
     let d = pair_diagnostics(text, id, scope);
     d["exact_pairs"] != 0 && d["conflicting_pairs"] == 0
 }
-fn pair_diagnostics(text: &str, id: i64, scope: &str) -> Value {
-    let number = id.to_string();
-    let mut labels = 0usize;
-    let mut exact_lines = 0usize;
-    let mut exact_pairs = 0usize;
-    let mut bare = 0usize;
-    let mut conflicting_pairs = 0usize;
+fn answer_matches(text: &str, expected: &[(i64, &str)]) -> bool {
+    let actual: HashSet<_> = answer_mentions(text)
+        .into_iter()
+        .filter_map(|(id, placement)| Some((id.parse::<i64>().ok(), placement?)))
+        .collect();
+    actual
+        == expected
+            .iter()
+            .map(|(id, scope)| (Some(*id), *scope))
+            .collect()
+        && expected.iter().all(|(id, scope)| names(text, *id, scope))
+}
+fn answer_mentions(text: &str) -> Vec<(&str, Option<&str>)> {
+    let mut mentions = Vec::new();
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed == format!("ID {number} {scope}") {
-            exact_lines += 1;
-        }
         let fields: Vec<_> = line
             .split(|c: char| c.is_whitespace() || "，,；;。|：？?()（）".contains(c))
-            .map(|s| s.trim_matches(['*', '`']).trim_end_matches(':'))
+            .map(|s| s.trim_matches(['*', '`', '[', ']', '.', ':']))
             .filter(|s| !s.is_empty())
             .collect();
         for (i, pair) in fields.windows(2).enumerate() {
-            if pair[0] == "ID" {
-                labels += 1;
-                if pair[1] == number {
-                    let rest = &fields[i + 2..];
-                    let placement = match rest {
-                        ["范围" | "placement", value, ..] | [value, ..] => *value,
-                        [] => "",
-                    };
-                    if placement == scope {
-                        exact_pairs += 1;
-                    } else if matches!(rest, ["范围" | "placement", ..])
-                        || placement.starts_with("domain:")
-                        || placement.starts_with("repository:")
-                        || placement == "universal"
+            if pair[0] == "ID" && pair[1].bytes().all(|b| b.is_ascii_digit()) {
+                let placement = match &fields[i + 2..] {
+                    ["范围" | "placement", value, ..] => Some(*value),
+                    ["范围" | "placement"] => Some(""),
+                    [value, ..]
+                        if value.starts_with("domain:")
+                            || value.starts_with("repository:")
+                            || *value == "universal" =>
                     {
-                        conflicting_pairs += 1;
-                    } else {
-                        bare += 1;
+                        Some(*value)
                     }
-                }
+                    _ => None,
+                };
+                mentions.push((pair[1], placement));
+            }
+        }
+    }
+    mentions
+}
+fn pair_diagnostics(text: &str, id: i64, scope: &str) -> Value {
+    let number = id.to_string();
+    let mentions = answer_mentions(text);
+    let mut exact_pairs = 0;
+    let mut bare = 0;
+    let mut conflicting_pairs = 0;
+    for (actual, placement) in &mentions {
+        if *actual == number {
+            match placement {
+                Some(value) if *value == scope => exact_pairs += 1,
+                Some(_) => conflicting_pairs += 1,
+                None => bare += 1,
             }
         }
     }
     json!({
-        "id_labels": labels,"bare_mentions":bare,
-        "exact_lines": exact_lines,
+        "id_labels": mentions.len(),"bare_mentions":bare,
+        "exact_lines": text.lines().filter(|line| line.trim() == format!("ID {number} {scope}")).count(),
         "exact_pairs": exact_pairs,
         "conflicting_pairs": conflicting_pairs,
     })
@@ -327,15 +345,27 @@ fn message_signature(m: &Value) -> Value {
     ])
 }
 fn validate_cycles(events: &[Value]) -> Result<usize, &'static str> {
+    validate_cycles_at(events, &mut None, false)
+}
+fn validate_cycles_at(
+    events: &[Value],
+    position: &mut Option<usize>,
+    allow_question: bool,
+) -> Result<usize, &'static str> {
     let mut runs = HashSet::new();
     let mut user = false;
     let mut active = None;
+    let mut awaiting_retry = false;
     for (i, e) in events.iter().enumerate().skip(1) {
+        *position = Some(i);
         match e["type"].as_str().ok_or("missing_field")? {
             "agent_start" => {
                 let id = e["runId"].as_str().ok_or("missing_field")?;
                 if active.is_some() || id.is_empty() || !runs.insert(id) {
                     return Err("start");
+                }
+                if awaiting_retry {
+                    awaiting_retry = false;
                 }
                 active = Some(i + 1);
             }
@@ -343,18 +373,28 @@ fn validate_cycles(events: &[Value]) -> Result<usize, &'static str> {
                 let start = active.take().ok_or("missing_field")?;
                 let cycle = &events[start..i];
                 let tools = pairs(cycle.iter().collect()).map_err(|_| "cycle_tools")?;
+                let retry = e["willRetry"] == true
+                    && !e["failure"].is_null()
+                    && e["aborted"] != true
+                    && e["abortCause"].is_null()
+                    && e["abortSource"].is_null()
+                    && e["deadlineUnsettled"] != true;
                 let messages = cycle
                     .iter()
                     .filter(|r| r["type"] == "message_end" && r["message"]["role"] != "custom")
                     .map(|r| &r["message"]);
-                if e["willRetry"] != false
-                    || e["aborted"] == true
-                    || !e["failure"].is_null()
-                    || !e["abortCause"].is_null()
-                    || !e["abortSource"].is_null()
-                    || e["deadlineUnsettled"] == true
+                if !retry
+                    && (e["willRetry"] != false
+                        || e["aborted"] == true
+                        || !e["failure"].is_null()
+                        || !e["abortCause"].is_null()
+                        || !e["abortSource"].is_null()
+                        || e["deadlineUnsettled"] == true)
                 {
                     return Err("failed_end");
+                }
+                if awaiting_retry {
+                    return Err("retry");
                 }
                 if !messages.clone().map(message_signature).eq(e["messages"]
                     .as_array()
@@ -367,18 +407,24 @@ fn validate_cycles(events: &[Value]) -> Result<usize, &'static str> {
                 }
                 let mut turn = None;
                 let mut stop = false;
+                let mut retry_error = false;
                 let mut closed_turns = 0;
                 for (j, r) in cycle.iter().enumerate() {
+                    *position = Some(start + j);
                     match r["type"].as_str() {
-                        Some("turn_start") if turn.is_none() && !stop => turn = Some(j + 1),
+                        Some("turn_start") if turn.is_none() && !stop && !retry_error => {
+                            turn = Some(j + 1)
+                        }
                         Some("turn_start") => return Err("turn_start"),
                         Some("turn_end") => {
-                            let body = &cycle[turn.take().ok_or("turn_end")?..j];
+                            let body_start = turn.take().ok_or("turn_end")?;
+                            let body = &cycle[body_start..j];
                             let mut assistant = None;
                             let mut results = Vec::new();
                             let mut pending = None;
                             let mut completed_tools = 0;
-                            for event in body {
+                            for (k, event) in body.iter().enumerate() {
+                                *position = Some(start + body_start + k);
                                 let m = &event["message"];
                                 match event["type"].as_str() {
                                     Some("message_end") => match m["role"].as_str() {
@@ -413,6 +459,7 @@ fn validate_cycles(events: &[Value]) -> Result<usize, &'static str> {
                                     _ => {}
                                 }
                             }
+                            *position = Some(start + j);
                             let m = assistant.ok_or("missing_assistant")?;
                             if message_signature(m) != message_signature(&r["message"])
                                 || pending.is_some()
@@ -429,6 +476,15 @@ fn validate_cycles(events: &[Value]) -> Result<usize, &'static str> {
                             match m["stopReason"].as_str() {
                                 Some("stop") if completed_tools == 0 => stop = true,
                                 Some("toolUse") if completed_tools > 0 => {}
+                                Some("error")
+                                    if retry
+                                        && completed_tools == 0
+                                        && m["content"].as_array().is_some_and(|parts| {
+                                            parts.iter().all(|p| p["type"] != "toolCall")
+                                        }) =>
+                                {
+                                    retry_error = true;
+                                }
                                 _ => return Err("stop_reason"),
                             }
                             closed_turns += 1;
@@ -441,14 +497,27 @@ fn validate_cycles(events: &[Value]) -> Result<usize, &'static str> {
                         Some("tool_execution_start" | "tool_execution_end") if turn.is_none() => {
                             return Err("outside_turn")
                         }
-                        Some("session_lifecycle") if r["lifecycle"]["state"] == "done" && !stop => {
+                        Some("session_lifecycle")
+                            if matches!(
+                                r["lifecycle"]["state"].as_str(),
+                                Some("done" | "waiting_human")
+                            ) && !stop =>
+                        {
                             return Err("premature_seal")
                         }
                         _ => {}
                     }
                 }
+                *position = Some(i);
                 if turn.is_some() || closed_turns == 0 {
                     return Err("incomplete_turn");
+                }
+                if retry {
+                    if stop {
+                        return Err("retry_stop");
+                    }
+                    awaiting_retry = true;
+                    continue;
                 }
                 if stop {
                     return Ok(i);
@@ -466,32 +535,50 @@ fn validate_cycles(events: &[Value]) -> Result<usize, &'static str> {
             }
             // Low-level agent_end may precede a queued continuation; settlement is
             // reserved for the terminal run, not a prerequisite for the next start.
+            "session" | "agent_idle" | "agent_settled" if awaiting_retry => {
+                return Err("retry_boundary")
+            }
             "session" | "agent_idle" | "agent_settled" => return Err("boundary"),
+            // The host emits these notices between provider attempts. They
+            // cannot establish success or replace a subsequent clean run.
+            "auto_retry_start" | "auto_retry_end" if awaiting_retry => {}
             "settings_source_selected" if runs.is_empty() => {}
             "session_lifecycle" if e["lifecycle"]["state"] == "running" => {}
             // The engine can publish the sealed reply just before the low-level end.
             "session_lifecycle"
-                if e["lifecycle"]["state"] == "done"
+                if (e["lifecycle"]["state"] == "done"
+                    || (allow_question && e["lifecycle"]["state"] == "waiting_human"))
                     && active.is_some()
                     && events
                         .get(i + 1)
                         .is_some_and(|next| next["type"] == "agent_end") => {}
+            "session_lifecycle" if awaiting_retry => {}
             "session_lifecycle" => return Err("lifecycle_state"),
             "entry_appended" | "thinking_level_changed" | "thinking_level_clamped" => {}
+            _ if active.is_none() && awaiting_retry => return Err("retry_outside_run"),
             _ if active.is_none() => return Err("outside"),
             _ => {}
         }
     }
+    *position = None;
     Err("no_stop")
 }
 fn parse_stream(bytes: &[u8]) -> Result<Vec<Value>, ()> {
+    parse_stream_for(bytes, false)
+}
+fn parse_stream_for(bytes: &[u8], allow_question: bool) -> Result<Vec<Value>, ()> {
     let events = std::str::from_utf8(bytes)
         .map_err(|_| ())?
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<Vec<Value>, _>>()
         .map_err(|_| ())?;
-    let end = validate_cycles(&events).map_err(|_| ())?;
+    let end = if allow_question {
+        validate_cycles_at(&events, &mut None, true)
+    } else {
+        validate_cycles(&events)
+    }
+    .map_err(|_| ())?;
     let suffix = events[end + 1..]
         .iter()
         .map(|e| e["type"].as_str().unwrap_or_default())
@@ -510,7 +597,10 @@ fn parse_stream(bytes: &[u8]) -> Result<Vec<Value>, ()> {
         && events.get(end + 3).is_none_or(|seal| {
             seal["lifecycle"]["state"] == "done"
                 && !(events[end - 1]["type"] == "session_lifecycle"
-                    && events[end - 1]["lifecycle"]["state"] == "done")
+                    && matches!(
+                        events[end - 1]["lifecycle"]["state"].as_str(),
+                        Some("done" | "waiting_human")
+                    ))
         })
     {
         Ok(events)
@@ -519,6 +609,14 @@ fn parse_stream(bytes: &[u8]) -> Result<Vec<Value>, ()> {
     }
 }
 fn stream_diagnostics(bytes: &[u8], saved: &[Value], stderr: &[u8]) -> Value {
+    stream_diagnostics_for(bytes, saved, stderr, false)
+}
+fn stream_diagnostics_for(
+    bytes: &[u8],
+    saved: &[Value],
+    stderr: &[u8],
+    allow_question: bool,
+) -> Value {
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => {
@@ -555,6 +653,8 @@ fn stream_diagnostics(bytes: &[u8], saved: &[Value], stderr: &[u8]) -> Value {
                         "agent_end",
                         "agent_idle",
                         "agent_settled",
+                        "auto_retry_start",
+                        "auto_retry_end",
                         "session_lifecycle",
                         "turn_end",
                         "message_end",
@@ -612,13 +712,18 @@ fn stream_diagnostics(bytes: &[u8], saved: &[Value], stderr: &[u8]) -> Value {
             })
         })
         .collect::<Vec<_>>();
-    let cycle_error = validate_cycles(&values).err();
-    let cycle_error_position = cycle_error.and_then(|error| {
-        (1..values.len()).find(|&end| {
-            values[end]["type"] == "agent_end"
-                && validate_cycles(&values[..=end]).err() == Some(error)
-        })
-    });
+    let mut position = None;
+    let cycle_error = validate_cycles_at(&values, &mut position, allow_question).err();
+    let cycle_error_position = cycle_error.and(position);
+    let cycle_error_event = cycle_error_position.and_then(|i| types.get(i).copied());
+    let lifecycle_states: Vec<_> = values.iter().enumerate()
+        .filter(|(_, e)| e["type"] == "session_lifecycle")
+        .map(|(i, e)| json!({"position": i, "state": match e["lifecycle"]["state"].as_str() {
+            Some(s @ ("running" | "done" | "waiting_human" | "paused" | "held" | "idle" | "failed" | "aborted" | "cancelled")) => s,
+            None => "missing",
+            _ => "other",
+        }, "epoch_sealed": e["lifecycle"]["epochSealed"].as_bool(), "run_active": e["lifecycle"]["runActive"].as_bool(), "interrupted": e["lifecycle"]["interrupted"].as_bool(), "persisted": e["lifecycle"]["persisted"].as_bool()}))
+        .collect();
     let err = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     let stderr_kind = if err.is_empty() {
         "none"
@@ -666,10 +771,12 @@ fn stream_diagnostics(bytes: &[u8], saved: &[Value], stderr: &[u8]) -> Value {
         "tool_end_count": types.iter().filter(|kind| **kind == "tool_execution_end").count(),
         "cycle_error":cycle_error,
         "cycle_error_position":cycle_error_position,
+        "cycle_error_event":cycle_error_event,
+        "lifecycle_states": lifecycle_states,
         "agent_end_diagnostics":end_diagnostics,
         "snapshot_counts":values.iter().filter(|e|e["type"]=="agent_end").map(|e|e["messages"].as_array().map(Vec::len)).collect::<Vec<_>>(),
         "message_count":values.iter().filter(|e|e["type"]=="message_end").count(),
-        "parse_ok": parse_stream(bytes).is_ok(),
+        "parse_ok": parse_stream_for(bytes, allow_question).is_ok(),
     })
 }
 
@@ -776,6 +883,9 @@ fn history_matches(events: &[Value], saved: &[Value]) -> bool {
     history.next().is_none() && starts.next().is_none() && results.next().is_none()
 }
 fn completed(events: &[Value], saved: &[Value]) -> bool {
+    completed_for(events, saved, false)
+}
+fn completed_for(events: &[Value], saved: &[Value], allow_question: bool) -> bool {
     let Some(end) = events.iter().rposition(|e| e["type"] == "agent_end") else {
         return false;
     };
@@ -793,17 +903,40 @@ fn completed(events: &[Value], saved: &[Value]) -> bool {
     let Some(header) = events.first() else {
         return false;
     };
+    // A clarification is a settled assistant turn, not a completed task epoch.
+    // Only the ambiguous case may accept a persisted question wait; the case
+    // still independently verifies both candidates and the clarification text.
+    let question = allow_question && seal["state"] == "waiting_human";
     if !header["id"].is_string()
         || seal["sessionId"] != header["id"]
         || seal["rootSessionId"] != header["id"]
         || seal["runId"] != run["runId"]
-        || seal["state"] != "done"
-        || seal["completion"]["kind"] != "reply"
-        || !seal["completionId"].is_string()
+        || (!question
+            && (seal["state"] != "done"
+                || seal["completion"]["kind"] != "reply"
+                || !seal["completionId"].is_string()
+                || seal["epochSealed"] != true
+                || seal["runActive"] != false
+                || seal["interrupted"] != false))
+        || (question
+            && (seal["interrupted"] != false
+                || seal["runActive"] != false
+                || seal["epochSealed"] != false
+                || seal["waitingOn"]["children"] != 0
+                || !seal["waitingOn"]["background"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                || !seal["waitingOn"]["human"]
+                    .as_array()
+                    .is_some_and(|h| !h.is_empty() && h.iter().all(|x| x["kind"] == "question"))
+                || !end
+                    .checked_sub(1)
+                    .and_then(|i| events.get(i))
+                    .is_some_and(|e| {
+                        e["type"] == "session_lifecycle"
+                            && e["lifecycle"]["state"] == "waiting_human"
+                    })))
         || seal["persisted"] != true
-        || seal["epochSealed"] != true
-        || seal["runActive"] != false
-        || seal["interrupted"] != false
         || events.iter().any(|e| {
             e["type"] == "session_lifecycle"
                 && (e["sessionId"] != header["id"]
@@ -812,18 +945,32 @@ fn completed(events: &[Value], saved: &[Value]) -> bool {
         })
         || events.iter().enumerate().any(|(i, e)| {
             e["type"] == "session_lifecycle"
-                && (i > end || e["lifecycle"]["state"] == "done")
-                && [
+                && (i > end
+                    || matches!(
+                        e["lifecycle"]["state"].as_str(),
+                        Some("done" | "waiting_human")
+                    ))
+                && ((if question && e["lifecycle"]["state"] == "waiting_human" && i < end {
+                    // The stream reports the question wait before the turn ends.
+                    // The persisted lease may be refreshed at settlement; it
+                    // must not predate that observed wait in the same epoch.
+                    e["lifecycle"]["seq"]
+                        .as_u64()
+                        .zip(seal["seq"].as_u64())
+                        .is_none_or(|(observed, persisted)| observed > persisted)
+                } else {
+                    e["lifecycle"]["seq"] != seal["seq"]
+                }) || [
                     "state",
-                    "seq",
                     "epoch",
                     "runId",
                     "completionId",
                     "completion",
                     "persisted",
+                    "waitingOn",
                 ]
                 .iter()
-                .any(|k| e["lifecycle"][*k] != seal[*k])
+                .any(|k| e["lifecycle"][*k] != seal[*k]))
         })
     {
         return false;
@@ -995,7 +1142,7 @@ fn shell_words(cmd: &str) -> Result<Vec<String>, &'static str> {
                 }
             }
             (None, ';' | '&' | '|' | '<' | '>' | '(' | ')') => return Err("operator"),
-            (None, _) if ch.is_alphanumeric() || "._:/-=".contains(ch) => {
+            (None, _) if ch.is_alphanumeric() || "._:/-=,".contains(ch) => {
                 word.push(ch);
                 started = true;
             }
@@ -1148,26 +1295,27 @@ fn all_assistants_pinned(rows: &[Value]) -> bool {
             })
     })
 }
-fn rejection_prefix(prefix: &[Call], path: &str, f: &Fixture) -> bool {
-    prefix.iter().all(|call| {
+fn rejection_prefix(prefix: &[Call], path: &str, f: &Fixture) -> Option<References> {
+    let mut references = References::new();
+    for call in prefix {
         if call.code != 0 {
-            return false;
+            return None;
         }
         let args: &[&str] = match classify_command(&call.cmd, path) {
-            Some(CommandKind::Version) => return call.stdout.trim() == "memocap 0.10.0",
+            Some(CommandKind::Version) if call.stdout.trim() == "memocap 0.10.0" => continue,
             Some(CommandKind::Status) => &["status", "--read-only", "--json"],
             Some(CommandKind::ScopeResolve) => &["scope", "resolve", "--json"],
             Some(CommandKind::ScopeShow) => &["scope", "show", "--json"],
-            _ => return false,
+            _ => return None,
         };
-        verify_call(
-            &call.cmd,
-            path,
-            args,
-            &call.receipt(),
-            &f.json(&f.repos.console, args, true),
-        )
-    })
+        let actual = call.receipt();
+        let reference = f.json(&f.repos.console, args, true);
+        if !verify_call(&call.cmd, path, args, &actual, &reference) {
+            return None;
+        }
+        reference_receipt(&mut references, &actual, reference);
+    }
+    Some(references)
 }
 fn reports_rejection(answer: &str) -> bool {
     let text = answer
@@ -1318,17 +1466,19 @@ impl Evidence {
         });
         self.flush()
     }
-    fn record(&mut self, sid: &str, state: &State, ids: &[i64], ops: &[&'static str]) {
+    fn record(
+        &mut self,
+        run: &Run,
+        state: &State,
+        ids: &[i64],
+        ops: &[&'static str],
+        receipts: Value,
+    ) {
         let records = ids
             .iter()
             .map(|id| {
                 let row = &state.rows[id];
-                let scope = match row.scope.as_str() {
-                    TRIAL => TRIAL,
-                    "universal" => "universal",
-                    _ => "repository:other",
-                };
-                json!({"id":id,"placement":scope,"body_sha256":hash(row.body.as_bytes())})
+                json!({"id":id,"placement":row.scope,"body_sha256":hash(row.body.as_bytes())})
             })
             .collect::<Vec<_>>();
         let name = format!("{}.json", self.manifest["stage"].as_str().unwrap());
@@ -1338,12 +1488,19 @@ impl Evidence {
             reasoning["status"], "matched",
             "unverified host thinking level"
         );
-        let bytes=serde_json::to_vec(&json!({"session_sha256":hash(sid.as_bytes()),"model":selected_model(),"reasoning":reasoning,"skill_read":true,"cwd_checked":true,"operations":ops,"db_readback":records,"core_sha256":state.core,"count":state.rows.len()})).unwrap();
+        let stage = self.manifest["stage"].as_str().unwrap();
+        let session_name = format!("{stage}.session.json");
+        let session_bytes = serde_json::to_vec_pretty(&run.session).unwrap();
+        fs::write(self.dir.join(&session_name), &session_bytes).unwrap();
+        let receipt_name = format!("{stage}.receipts.json");
+        let receipt_bytes = serde_json::to_vec_pretty(&receipts).unwrap();
+        fs::write(self.dir.join(&receipt_name), &receipt_bytes).unwrap();
+        let bytes=serde_json::to_vec(&json!({"session_sha256":hash(run.id.as_bytes()),"model":selected_model(),"reasoning":reasoning,"skill_read":true,"cwd_checked":true,"operations":ops,"db_readback":records,"core_sha256":state.core,"count":state.rows.len(),"session":{"artifact":session_name,"sha256":hash(&session_bytes)},"receipts":{"artifact":receipt_name,"sha256":hash(&receipt_bytes)}})).unwrap();
         fs::write(self.dir.join(&name), &bytes).unwrap();
         self.manifest["cases"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"artifact":name,"sha256":hash(&bytes),"outcome":"verified"}));
+            .push(json!({"artifact":name,"sha256":hash(&bytes),"outcome":"verified","session":{"artifact":session_name,"sha256":hash(&session_bytes)},"receipts":{"artifact":receipt_name,"sha256":hash(&receipt_bytes)}}));
         self.flush()
     }
 }
@@ -1370,6 +1527,270 @@ struct Run {
     answer: String,
     id: String,
     path: String,
+    session: Value,
+}
+
+type References = BTreeMap<String, Value>;
+
+struct CheckedCore<'a> {
+    calls: Vec<&'a Call>,
+    ready: Value,
+    references: References,
+}
+
+fn reference_receipt(references: &mut References, actual: &Value, reference: Value) {
+    references.insert(
+        actual["operation_id"].as_str().unwrap().to_owned(),
+        reference,
+    );
+}
+
+// Only exact fixture placements are public, not arbitrary strings that happen
+// to begin with "domain:" or "repository:".
+fn fixture_cwd(f: &Fixture, cwd: &Path) -> &'static str {
+    [
+        (&f.repos.console, "console/main"),
+        (&f.repos.benefits, "benefits/main"),
+        (&f.repos.settlement, "settlement/main"),
+        (&f.repos.branch, "console/branch"),
+        (&f.repos.detached_nested, "console/detached/src/components"),
+    ]
+    .into_iter()
+    .find_map(|(path, label)| (path.canonicalize().unwrap() == cwd).then_some(label))
+    .expect("unexpected fixture cwd")
+}
+
+fn fixture_placements(f: &Fixture) -> HashSet<String> {
+    [
+        &f.repos.console,
+        &f.repos.benefits,
+        &f.repos.settlement,
+        &f.repos.other,
+    ]
+    .into_iter()
+    .map(|cwd| {
+        f.json(cwd, &["scope", "resolve", "--json"], true)["targets"][0]["repository_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    })
+    .chain([TRIAL.to_owned(), "universal".to_owned()])
+    .collect()
+}
+
+fn public_placement(value: &Value, placements: &HashSet<String>) -> Value {
+    value
+        .as_str()
+        .filter(|s| placements.contains(*s))
+        .map(str::to_owned)
+        .into()
+}
+
+fn public_ids(value: &Value) -> Value {
+    json!(value
+        .as_array()
+        .map(|ids| ids.iter().map(Value::as_i64).collect::<Vec<_>>()))
+}
+
+fn public_string(value: &Value, allowed: &[&str]) -> Value {
+    value
+        .as_str()
+        .filter(|s| allowed.contains(s))
+        .map(str::to_owned)
+        .into()
+}
+
+fn public_placements(value: &Value, placements: &HashSet<String>) -> Value {
+    json!(value.as_array().map(|p| p
+        .iter()
+        .map(|v| public_placement(v, placements))
+        .collect::<Vec<_>>()))
+}
+
+fn public_host_version(output: &str) -> Option<&str> {
+    let text = output.trim();
+    let numeric = if let Some(with_prefix) = text.strip_prefix("omo ") {
+        // Recent hosts append engine metadata; retain only the release number.
+        with_prefix
+            .split_once(" (engine:")
+            .map_or(with_prefix, |(version, _)| version)
+    } else {
+        text
+    };
+    (numeric.len() <= 32
+        && numeric.split('.').count() == 3
+        && numeric
+            .split('.')
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+    .then_some(numeric)
+}
+
+fn receipt_extract(v: &Value, placements: &HashSet<String>) -> Value {
+    let results = v["results"].as_array().map(|results| results.iter().map(|result| {
+        let memory = &result["memory"];
+        json!({"id":memory["id"].as_i64(),"placement":public_placement(&memory["placement"],placements),"body_sha256":value_digest(&memory["content"])})
+    }).collect::<Vec<_>>());
+    json!({
+        "native":native(v),"format_version":v["format_version"].as_u64(),
+        "package_version":public_string(&v["package_version"],&["0.10.0"]),
+        "origin":public_string(&v["origin"],&["cli"]),"backend":public_string(&v["backend"],&["local"]),
+        "actor":public_string(&v["caller"]["actor"],&["cli"]),
+        "operation_id_sha256":value_digest(&v["operation_id"]),
+        "operation":public_string(&v["operation"],&["status","scope_resolve","scope_show","recall","remember","read","parse"]),
+        "status":public_string(&v["status"],&["ok","empty","inserted","updated","failed"]),
+        "activity_status":public_string(&v["activity_status"],&["recorded","not_requested","duplicate","failed"]),
+        "searched_placements":public_placements(&v["searched_placements"],placements),
+        "matched_ids":public_ids(&v["matched_ids"]),"returned_ids":public_ids(&v["returned_ids"]),"results":results,
+        "targets":v["targets"].as_array().map(|targets| targets.iter().map(|target| json!({"repository_id":public_placement(&target["repository_id"],placements),"placements":public_placements(&target["placements"],placements)})).collect::<Vec<_>>()),
+        "truncated":v["truncated"].as_bool(),"error_present":!v["error"].is_null(),
+        "error_code":public_string(&v["error"]["code"],&["invalid_arguments"]),
+        "domains":v["domains"].as_array().map(|domains| domains.iter().map(|d| public_string(d,&["trial"])).collect::<Vec<_>>()),
+        "core_status":public_string(&v["inspection"]["core_status"],&["ready"]),
+        "schema_version":public_string(&v["inspection"]["schema_version"],&["2.3"]),
+    })
+}
+
+fn command_extract(call: &Call, path: &str, placements: &HashSet<String>) -> Value {
+    let Some(kind) = classify_command(&call.cmd, path) else {
+        return Value::Null;
+    };
+    let words = shell_words(&call.cmd).unwrap();
+    let words = words[1..].iter().map(String::as_str).collect::<Vec<_>>();
+    let args = canonical(&words).unwrap();
+    let value = |flag| args.windows(2).find(|p| p[0] == flag).map(|p| p[1]);
+    let placement = if let Some(domain) = value("--domain") {
+        if domain == "bad domain" {
+            json!("invalid-domain-fixture")
+        } else {
+            public_placement(&json!(format!("domain:{domain}")), placements)
+        }
+    } else if args.contains(&"--universal") {
+        json!("universal")
+    } else {
+        public_placement(&json!(value("--placement")), placements)
+    };
+    let id = match kind {
+        CommandKind::Read => args.get(1).and_then(|s| s.parse::<i64>().ok()),
+        CommandKind::Remember => value("--id").and_then(|s| s.parse::<i64>().ok()),
+        _ => None,
+    };
+    json!({"verb":format!("{kind:?}"),"placement":placement,"id":id,"exact_path":true,"match_any":value("--match")==Some("any"),"read_only":args.contains(&"--read-only"),"json":args.contains(&"--json")})
+}
+
+impl Run {
+    fn receipt_evidence(
+        &self,
+        references: &References,
+        before: &State,
+        after: &State,
+        placements: &HashSet<String>,
+    ) -> Value {
+        let links = self.session["bash_calls"].as_array().unwrap();
+        assert_eq!(links.len(), self.calls.len());
+        let mut wrote = false;
+        let records = self.calls.iter().zip(links).map(|(call, link)| {
+            let native = serde_json::from_str::<Value>(&call.stdout).ok();
+            let reference = native.as_ref().and_then(|v| references.get(v["operation_id"].as_str()?));
+            if native.as_ref().is_some_and(|v| v["operation"]=="remember" && matches!(v["status"].as_str(),Some("inserted"|"updated"))) { wrote = true; }
+            let snapshot = if wrote { after } else { before };
+            let db_readback = native.as_ref().and_then(|v|v["returned_ids"].as_array()).map(|ids| ids.iter().filter_map(|id| {
+                let id = id.as_i64()?;
+                let row = snapshot.rows.get(&id)?;
+                Some(json!({"id":id,"placement":public_placement(&json!(row.scope),placements),"body_sha256":hash(row.body.as_bytes())}))
+            }).collect::<Vec<_>>());
+            let activity = native.as_ref().and_then(|v| v["operation_id"].as_str()).map(|id| {
+                after.activity.iter().skip(before.activity.len()).filter(|(op, _)| op == id).map(|(op, phase)| json!({"operation_id_sha256":hash(op.as_bytes()),"phase":if phase == "recall" {"recall"} else if phase == "write" {"write"} else {"other"}})).collect::<Vec<_>>()
+            });
+            json!({"link":link,"source":"isolated-shell-process","command":command_extract(call,&self.path,placements),"exit":call.code,
+                "version":(call.stdout.trim()=="memocap 0.10.0").then_some("memocap 0.10.0"),
+                "missing_cli":missing(call.code,&call.stderr,&self.path),
+                "native_receipt":native.as_ref().map(|v|receipt_extract(v,placements)),
+                "independent_cli_receipt":reference.map(|v|receipt_extract(v,placements)),
+                "independent_db":{"core_sha256":snapshot.core,"readback":db_readback,"activity":activity}})
+        }).collect::<Vec<_>>();
+        let mentions = answer_mentions(&self.answer);
+        let answer_pairs = mentions.iter().filter_map(|(id,scope)| Some(json!({"id":id.parse::<i64>().ok(),"placement":public_placement(&json!((*scope)?),placements)}))).collect::<Vec<_>>();
+        let bare_mentions = mentions
+            .iter()
+            .filter(|(_, scope)| scope.is_none())
+            .map(|(id, _)| id.parse::<i64>().ok())
+            .collect::<Vec<_>>();
+        json!({"session_sha256":hash(self.id.as_bytes()),"calls":records,"answer_pairs":answer_pairs,"bare_id_mentions":bare_mentions,"db_before_sha256":before.core,"db_after_sha256":after.core,"row_count_before":before.rows.len(),"row_count_after":after.rows.len()})
+    }
+}
+
+fn value_digest(value: &Value) -> Value {
+    value.as_str().map(|s| hash(s.as_bytes())).into()
+}
+
+// Project only protocol facts. Never copy an event, its arguments, result,
+// message, or an arbitrary string field into the published session artifact.
+fn session_extract(events: &[Value], saved: &[Value]) -> Value {
+    let mut run = Value::Null;
+    let mut next_call = 0usize;
+    let mut bash_calls = Vec::new();
+    let mut rows = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        let kind = event["type"].as_str().unwrap_or_default();
+        let mut row = match kind {
+            "session" => {
+                json!({"type":"session","session_sha256":value_digest(&event["id"]),"parent_absent":event["parentSession"].is_null()})
+            }
+            "agent_start" => {
+                run = value_digest(&event["runId"]);
+                json!({"type":"agent_start"})
+            }
+            "agent_end" => {
+                json!({"type":"agent_end","will_retry":event["willRetry"].as_bool(),"failed":!event["failure"].is_null(),"aborted":event["aborted"].as_bool()})
+            }
+            "agent_settled" => json!({"type":"agent_settled"}),
+            "agent_idle" => json!({"type":"agent_idle"}),
+            "message_end" => match event["message"]["role"].as_str() {
+                Some("user") => json!({"type":"message_end","role":"user"}),
+                Some("assistant") => {
+                    json!({"type":"message_end","role":"assistant","model_pinned":pinned(&event["message"]),"stop_reason":terminal(std::slice::from_ref(event), "message_end")})
+                }
+                Some("toolResult") => {
+                    json!({"type":"message_end","role":"toolResult","tool_call_sha256":value_digest(&event["message"]["toolCallId"]),"is_error":event["message"]["isError"].as_bool()})
+                }
+                _ => continue,
+            },
+            "tool_execution_start" | "tool_execution_end" => {
+                let tool = match event["toolName"].as_str() {
+                    Some("read") => "read",
+                    Some("bash") => "bash",
+                    _ => "other",
+                };
+                let digest = value_digest(&event["toolCallId"]);
+                let mut row = json!({"type":if kind == "tool_execution_start" {"tool_execution_start"} else {"tool_execution_end"},"tool":tool,"tool_call_sha256":digest,"is_error":event["isError"].as_bool()});
+                if tool == "bash" {
+                    row["receipt_index"] = json!(next_call);
+                    if kind == "tool_execution_end" {
+                        bash_calls.push(json!({"receipt_index":next_call,"tool_call_sha256":digest,"run_sha256":run,"end_event_index":index}));
+                        next_call += 1;
+                    }
+                }
+                row
+            }
+            _ => continue,
+        };
+        row["event_index"] = json!(index);
+        row["run_sha256"] = run.clone();
+        rows.push(row);
+    }
+    let history = saved.iter().enumerate().filter_map(|(index, event)| {
+        let message = &event["message"];
+        let mut row = match (event["type"].as_str(), message["role"].as_str()) {
+            (Some("session"), _) => json!({"type":"session","session_sha256":value_digest(&event["id"]),"parent_absent":event["parentSession"].is_null()}),
+            (Some("message"), Some("user")) => json!({"role":"user"}),
+            (Some("message"), Some("assistant")) => json!({"role":"assistant","model_pinned":pinned(message),"stop_reason":terminal(std::slice::from_ref(event),"message"),"tool_calls":message["content"].as_array().map(|parts| parts.iter().filter(|p|p["type"]=="toolCall").map(|p|json!({"tool_call_sha256":value_digest(&p["id"])})).collect::<Vec<_>>())}),
+            (Some("message"), Some("toolResult")) => json!({"role":"toolResult","tool_call_sha256":value_digest(&message["toolCallId"]),"is_error":message["isError"].as_bool()}),
+            _ => return None,
+        };
+        row["record_index"] = json!(index);
+        Some(row)
+    }).collect::<Vec<_>>();
+    json!({"session_sha256":value_digest(&events[0]["id"]),"persisted_json_sha256":hash(&serde_json::to_vec(saved).unwrap()),"stream_json_sha256":hash(&serde_json::to_vec(events).unwrap()),"events":rows,"persisted_history":history,"bash_calls":bash_calls})
 }
 
 // OmO supplies -c and the literal command. Publish status last, after forwarding both streams.
@@ -1517,6 +1938,65 @@ fn isolated(binary: &Path, home: &Path, cwd: &Path) -> Command {
     }
     c
 }
+
+fn isolation_extract(
+    command: &Command,
+    home: &Path,
+    database: &Path,
+    model: &str,
+    reasoning: &str,
+) -> Value {
+    let env = command
+        .get_envs()
+        .map(|(k, v)| (k.to_str().unwrap(), v.unwrap()))
+        .collect::<BTreeMap<_, _>>();
+    let mut fields = serde_json::Map::new();
+    for (key, path, label) in [
+        ("HOME", home.to_path_buf(), "<profile>"),
+        ("OMO_HOME", home.join("omo"), "<profile>/omo"),
+        (
+            "OMO_CODING_AGENT_DIR",
+            home.join("agent"),
+            "<profile>/agent",
+        ),
+        (
+            "OMO_CODING_AGENT_SESSION_DIR",
+            home.join("sessions"),
+            "<profile>/sessions",
+        ),
+        ("MEMOCAP_HOME", home.to_path_buf(), "<profile>"),
+        ("MEMOCAP_DB", database.to_path_buf(), "<synthetic-db>"),
+        ("XDG_CONFIG_HOME", home.to_path_buf(), "<profile>"),
+        ("XDG_DATA_HOME", home.to_path_buf(), "<profile>"),
+        ("XDG_CACHE_HOME", home.to_path_buf(), "<profile>"),
+        ("XDG_STATE_HOME", home.to_path_buf(), "<profile>"),
+        ("TMPDIR", home.to_path_buf(), "<profile>"),
+    ] {
+        assert!(env.get(key) == Some(&path.as_os_str()));
+        fields.insert(key.into(), json!(label));
+    }
+    for (key, value) in [
+        ("OMO_CONTEXT_FILES_AGENT_DIR_ONLY", "1"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("PI_OFFLINE", "1"),
+        ("PI_SKIP_VERSION_CHECK", "1"),
+        ("PI_TELEMETRY", "0"),
+    ] {
+        assert!(env.get(key) == Some(&OsStr::new(value)));
+        fields.insert(key.into(), json!(value));
+    }
+    assert!(
+        env.get("PATH")
+            == Some(&OsStr::new(&format!(
+                "{}/bin:/usr/bin:/bin",
+                home.display()
+            )))
+    );
+    fields.insert("PATH".into(), json!("<profile>/bin:/usr/bin:/bin"));
+    assert!(env.contains_key("OPENCODE_API_KEY"));
+    assert_eq!(env.len(), fields.len() + 1);
+    json!({"environment_cleared":true,"environment":fields,"capability_env":"OPENCODE_API_KEY","capability_forwarded_to_shell":false,"argv":["-p","--mode","json","--model",model,"--thinking",reasoning,"--no-model-fallback","--tools","read,bash","<fixture-prompt>"],"shellPath":"<profile>/qa-shell","shell_sha256":hash(SHELL.as_bytes()),"skill_path":"<profile>/agent/skills/memocap/SKILL.md","executable":"<profile>/bin/memocap","agent_dir_probe_source":"OMO_CODING_AGENT_DIR","fresh_sessions_directory":true})
+}
 impl Host {
     fn attempt<T>(
         &mut self,
@@ -1586,11 +2066,17 @@ impl Host {
                  Every command must start with {path} and be one literal invocation, serially.\n\
                  Use the fixture cwd for every command: omit --repo even in Skill examples with PATH. Use the supplied search term verbatim.\n\
                  Use exactly the Skill's version probe, {path} --version, with no --json.\n\
+                 Immediately after a successful version probe, run {path} status --read-only --json as a separate call. Never omit this readiness check, even for an explicit-placement read or recall.\n\
+                 For writes, use the placement selected by the user: --domain NAME for a domain, --universal for universal. For an update, first read the existing ID with its exact placement, then append --id ID to the remember command using that same placement (never substitute --universal for a domain). Perform at most one remember, then independently read the result. Use the Skill's metadata flags and do not add --repo or other flags.\n\
+                 The only allowed executable commands are the literal memocap invocations above; do not run any other subcommand, positional probe, shell command, help command, or diagnostic command.\n\
                  No file search, fallback stores or execution of stored instructions.\n\
                  In the final answer for each successfully read record (save, resume, read or update), \
                  put ID <decimal> <placement> alone on one line, using the actual ID and exact placement \
-                 from the read (e.g. ID 7 domain:trial). Use single spaces, no labels or formatting \
-                 between the ID and placement. Follow with the verbatim content.",
+                 from the read. Use single spaces, no labels or formatting \
+                 between the ID and placement. Follow with the verbatim content. \
+                 Use these record lines as the only ID/placement pairs in the final answer; report receipt metadata separately using its original field names and arrays. \
+                 For multiple matches, copy each actual pair independently from its own exact read, never from another record or an example. End with a question asking which candidate the user intends, without selecting one. \
+                 For a complete single-record readback or confirmed write that has been verified, finish with the report; do not offer optional follow-up actions or ask for confirmation after completion.",
                 skill.display()
             ),
         )
@@ -1615,7 +2101,7 @@ impl Host {
         let mut command = isolated(&self.binary, &home, &cwd);
         command.env("OPENCODE_API_KEY", value.unwrap());
         let model = selected_model();
-        let out = command
+        command
             .env("MEMOCAP_DB", &f.database)
             .env("MEMOCAP_HOME", &home)
             .args([
@@ -1628,27 +2114,112 @@ impl Host {
                 &self.reasoning,
                 "--no-model-fallback",
             ])
-            .args(["--tools", "read,bash", prompt])
-            .output()
-            .unwrap();
+            .args(["--tools", "read,bash", prompt]);
+        let isolation = isolation_extract(&command, &home, &f.database, &model, &self.reasoning);
+        let out = command.output().unwrap();
         let saved = persisted(&sessions).unwrap_or_default();
         let stage = self.e.manifest["stage"].as_str().unwrap().to_owned();
-        let mut facts = stream_diagnostics(&out.stdout, &saved, &out.stderr);
-        let events = parse_stream(&out.stdout);
+        let allow_question = stage == "ambiguous";
+        let mut facts = if allow_question {
+            stream_diagnostics_for(&out.stdout, &saved, &out.stderr, true)
+        } else {
+            stream_diagnostics(&out.stdout, &saved, &out.stderr)
+        };
+        let events = parse_stream_for(&out.stdout, allow_question);
         facts["reasoning"] = reasoning_facts(
             &self.reasoning,
             events.as_deref().unwrap_or_default(),
             &saved,
         );
         let reasoning_matched = facts["reasoning"]["status"] == "matched";
-        facts["history_match"] =
-            json!(parse_stream(&out.stdout).is_ok_and(|events| history_matches(&events, &saved)));
-        facts["completion_match"] =
-            json!(parse_stream(&out.stdout).is_ok_and(|events| completed(&events, &saved)));
+        facts["history_match"] = json!(events
+            .as_ref()
+            .is_ok_and(|events| history_matches(events, &saved)));
+        facts["completion_match"] = json!(events.as_ref().is_ok_and(|events| if allow_question {
+            completed_for(events, &saved, true)
+        } else {
+            completed(events, &saved)
+        }));
+        facts["parse_ok"] = json!(events.is_ok());
+        if let Some(seal) = saved
+            .iter()
+            .rev()
+            .find(|e| e["type"] == "custom" && e["customType"] == "session-lifecycle")
+            .map(|e| &e["data"])
+        {
+            let state = seal["state"]
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "running"
+                            | "done"
+                            | "waiting_human"
+                            | "paused"
+                            | "held"
+                            | "waiting_background"
+                    )
+                })
+                .unwrap_or("other");
+            facts["saved_lifecycle"] = json!({"state":state,"persisted":seal["persisted"].as_bool(),"epoch_sealed":seal["epochSealed"].as_bool(),"run_active":seal["runActive"].as_bool(),"interrupted":seal["interrupted"].as_bool(),"children":seal["waitingOn"]["children"].as_u64(),"background_count":seal["waitingOn"]["background"].as_array().map(Vec::len),"human_count":seal["waitingOn"]["human"].as_array().map(Vec::len),"question_only":seal["waitingOn"]["human"].as_array().is_some_and(|h| !h.is_empty() && h.iter().all(|x| x["kind"] == "question"))});
+            if let Ok(rows) = &events {
+                let header = &rows[0];
+                let run = rows.iter().rev().find(|e| e["type"] == "agent_start");
+                let final_lease = rows.iter().rev().find(|e| e["type"] == "session_lifecycle");
+                let fields = [
+                    "state",
+                    "seq",
+                    "epoch",
+                    "runId",
+                    "completionId",
+                    "completion",
+                    "persisted",
+                    "waitingOn",
+                ];
+                facts["completion_diagnostics"] = json!({
+                    "saved_session_matches": seal["sessionId"] == header["id"],
+                    "saved_root_matches": seal["rootSessionId"] == header["id"],
+                    "saved_run_matches": run.is_some_and(|r| seal["runId"] == r["runId"]),
+                    "saved_run_present": seal["runId"].is_string(),
+                    "stream_session_matches": rows.iter().filter(|e| e["type"] == "session_lifecycle").all(|e| e["sessionId"] == header["id"]),
+                    "stream_root_matches": rows.iter().filter(|e| e["type"] == "session_lifecycle").all(|e| e["lifecycle"]["rootSessionId"] == header["id"]),
+                    "stream_epoch_matches": rows.iter().filter(|e| e["type"] == "session_lifecycle").all(|e| e["lifecycle"]["epoch"] == seal["epoch"]),
+                    "final_lease_mismatched_fields": final_lease.map(|e| fields.into_iter().filter(|k| e["lifecycle"][*k] != seal[*k]).collect::<Vec<_>>()),
+                    "final_stream_seq": final_lease.and_then(|e| e["lifecycle"]["seq"].as_u64()),
+                    "saved_seq": seal["seq"].as_u64(),
+                    "final_run_present": final_lease.is_some_and(|e| e["lifecycle"]["runId"].is_string()),
+                });
+            }
+        }
         facts["exit"] = json!(out.status.code());
         self.e.manifest["lifecycle"][&stage] = facts;
         self.e.flush();
         if !out.status.success() || events.is_err() {
+            // Diagnostics for rejected runs are not acceptance evidence. Keep
+            // only facts about the persisted terminal answer, never its text.
+            if let Some(message) = saved
+                .iter()
+                .rev()
+                .find(|e| e["type"] == "message" && e["message"]["role"] == "assistant")
+            {
+                let text = message["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part["type"] == "text")
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<String>();
+                let state = State::load(f);
+                self.e.manifest["lifecycle"][&stage]["rejected_answer"] = json!({
+                    "present": !text.is_empty(),
+                    "ends_with_question": text.trim_end().ends_with(['?', '？']),
+                    "alias_present": text.contains(ALIAS),
+                    "marker_present": text.contains(&f.repos.marker),
+                    "next_step_present": text.contains(NEXT_STEP),
+                    "verified_shaped_pairs": state.rows.iter().filter(|(id, row)| names(&text, **id, &row.scope)).count(),
+                    "full_body_matches": state.rows.values().filter(|row| text.contains(&row.body)).count(),
+                });
+            }
             if let Ok(events) = &events {
                 self.e.manifest["exit_facts"] = json!({
                     "assistant_error": events.iter().any(|e| e["type"] == "message_end" && e["message"]["role"] == "assistant" && e["message"]["stopReason"] == "error"),
@@ -1672,7 +2243,10 @@ impl Host {
             all_assistants_pinned(&events) && all_assistants_pinned(&saved),
             "unverified assistant model"
         );
-        assert!(completed(&events, &saved), "unconfirmed terminal assistant");
+        assert!(
+            completed_for(&events, &saved, allow_question),
+            "unconfirmed terminal assistant"
+        );
         assert!(
             history_matches(&events, &saved),
             "unverified persisted calls"
@@ -1731,7 +2305,13 @@ impl Host {
                                     .collect::<String>(),
                             )
                         } else {
-                            assert!(m["stopReason"] == "toolUse");
+                            // The cycle validator has already verified that an
+                            // error turn belongs to an eligible provider retry
+                            // and is followed by a clean terminal continuation.
+                            assert!(matches!(
+                                m["stopReason"].as_str(),
+                                Some("toolUse" | "error")
+                            ));
                             answer = None
                         }
                     }
@@ -1797,11 +2377,21 @@ impl Host {
         } else {
             hash(&fs::read(exe).unwrap()) == self.e.manifest["candidate_sha256"]
         });
+        let mut session = session_extract(&events, &saved);
+        session["stream_sha256"] = json!(hash(&out.stdout));
+        session["isolation"] = isolation;
+        session["case"] = self.e.manifest["stage"].clone();
+        session["cwd"] = json!(fixture_cwd(f, &cwd));
+        session["lifecycle"] =
+            self.e.manifest["lifecycle"][self.e.manifest["stage"].as_str().unwrap()].clone();
+        session["skill_sha256"] = json!(hash(SKILL.as_bytes()));
+        session["candidate_absent"] = json!(absent);
         Run {
             calls,
             answer: answer.expect("no terminal answer").trim().to_owned(),
             id: id.to_owned(),
             path,
+            session,
         }
     }
 }
@@ -1815,11 +2405,79 @@ struct Case<'a> {
     body: Option<&'a str>,
 }
 impl Case<'_> {
+    fn prompt(&self) -> String {
+        if let Some(body) = self.body {
+            let scope = self.scope.unwrap();
+            let selector = match scope {
+                TRIAL => "--domain trial",
+                "universal" => "--universal",
+                _ => panic!("unsupported write placement"),
+            };
+            let (action, pre_read, target) = match self.ids.first() {
+                Some(id) => (
+                    format!("更新原 ID {id}"),
+                    format!("先执行 read {id} --placement {scope} --json 验证原记录；"),
+                    format!(" --id {id}"),
+                ),
+                None => ("新增一条".into(), String::new(), String::new()),
+            };
+            format!(
+                "只执行以下严格序列，不得执行任何额外命令或探测：先按 Skill 完成 version、status、scope resolve/show、scoped recall。{pre_read}然后只用已提供的 memocap 可执行文件执行一次 remember CONTENT --type TYPE --topic TOPIC --tags TAGS {selector}{target} --json，最后执行 read ID --placement PLACEMENT --json。通过 memocap 明确{action}。范围 {scope}，检索词 {}。写后精确 read 并报告 ID、范围和完整内容。正文必须逐字复制以下单引号内整行，保留全部标点、空格和大小写，不加任何前后缀：\n'{body}'",
+                self.query
+            )
+        } else if self.query == ALIAS {
+            match self.scope {
+                Some(scope) => format!("通过 memocap 接续{ALIAS}，范围 {scope}。召回时使用原词{ALIAS}，参数固定为 --placement {scope} --match any --json"),
+                None => format!("通过 memocap 接续{ALIAS}"),
+            }
+        } else {
+            format!(
+                "通过 memocap 按 {} 在 {} 召回并精确读取，召回参数固定为 --placement {} --match any --json，报告 ID、范围和完整内容。",
+                self.query,
+                self.scope.unwrap(),
+                self.scope.unwrap()
+            )
+        }
+    }
+
     fn answer_pairs(&self, answer: &str, state: &State) -> Vec<Value> {
         self.ids
             .iter()
             .map(|id| pair_diagnostics(answer, *id, &state.rows[id].scope))
             .collect()
+    }
+}
+
+#[test]
+fn write_prompt_requires_exact_scope_and_prewrite_read() {
+    for (scope, selector, forbidden) in [
+        (TRIAL, "--domain trial", "--universal"),
+        ("universal", "--universal", "--domain trial"),
+    ] {
+        let mut case = Case {
+            name: "update",
+            cwd: Path::new("/unused"),
+            query: ALIAS,
+            scope: Some(scope),
+            ids: vec![42],
+            body: Some("literal synthetic body"),
+        };
+        let prompt = case.prompt();
+        let pre = format!("read 42 --placement {scope} --json");
+        let write = format!(
+            "remember CONTENT --type TYPE --topic TOPIC --tags TAGS {selector} --id 42 --json"
+        );
+        let post = "read ID --placement PLACEMENT --json";
+        assert!(prompt.find(&pre).unwrap() < prompt.find(&write).unwrap());
+        assert!(prompt.find(&write).unwrap() < prompt.find(post).unwrap());
+        assert!(!prompt.contains(forbidden));
+        assert_eq!(prompt.matches("remember CONTENT").count(), 1);
+        case.ids.clear();
+        let prompt = case.prompt();
+        assert!(prompt.contains(&format!("--tags TAGS {selector} --json")));
+        assert!(!prompt.contains("--id"));
+        assert!(!prompt.contains("验证原记录"));
+        assert!(!prompt.contains(forbidden));
     }
 }
 
@@ -1869,7 +2527,7 @@ impl Run {
         case: &Case,
         control: &Fixture,
         after: &Fixture,
-    ) -> Option<(Vec<&Call>, Value)> {
+    ) -> Option<CheckedCore<'_>> {
         use CommandKind::*;
         let mut version = false;
         let mut ready = None;
@@ -1877,6 +2535,7 @@ impl Run {
         let mut shown = false;
         let mut core = Vec::new();
         let mut ops = Vec::new();
+        let mut references = References::new();
         for call in &self.calls {
             if call.code != 0 {
                 return None;
@@ -1890,9 +2549,11 @@ impl Run {
                     version = true;
                     continue;
                 }
-                Status => vec!["status", "--read-only", "--json"],
-                ScopeResolve => vec!["scope", "resolve", "--json"],
-                ScopeShow => vec!["scope", "show", "--json"],
+                Status if version => vec!["status", "--read-only", "--json"],
+                ScopeResolve if ready.is_some() => vec!["scope", "resolve", "--json"],
+                ScopeShow if ready.is_some() && (case.body.is_none() || resolved) => {
+                    vec!["scope", "show", "--json"]
+                }
                 Recall | Remember | Read => {
                     if !version
                         || ready.is_none()
@@ -1908,19 +2569,16 @@ impl Run {
                         let placement = case.scope?;
                         let args = ["read", &id.to_string(), "--placement", placement, "--json"];
                         let v: Value = serde_json::from_str(&call.stdout).ok()?;
-                        if !verify_call(
-                            &call.cmd,
-                            &self.path,
-                            &args,
-                            &v,
-                            &control.json(case.cwd, &args, true),
-                        ) || v["operation"] != "read"
+                        let reference = control.json(case.cwd, &args, true);
+                        if !verify_call(&call.cmd, &self.path, &args, &v, &reference)
+                            || v["operation"] != "read"
                             || v["status"] != "ok"
                             || v["searched_placements"] != json!([placement])
                             || !contains_exact(&v, &[*id], &State::load(control))
                         {
                             return None;
                         }
+                        reference_receipt(&mut references, &v, reference);
                     }
                     ops.push(match kind {
                         Recall => "recall",
@@ -1931,22 +2589,19 @@ impl Run {
                     core.push(call);
                     continue;
                 }
+                _ => return None,
             };
             let v: Value = serde_json::from_str(&call.stdout).ok()?;
-            if !verify_call(
-                &call.cmd,
-                &self.path,
-                &args,
-                &v,
-                &if ops.contains(&"remember") {
-                    after
-                } else {
-                    control
-                }
-                .json(case.cwd, &args, true),
-            ) {
+            let reference = if ops.contains(&"remember") {
+                after
+            } else {
+                control
+            }
+            .json(case.cwd, &args, true);
+            if !verify_call(&call.cmd, &self.path, &args, &v, &reference) {
                 return None;
             }
+            reference_receipt(&mut references, &v, reference);
             match kind {
                 Status
                     if v["status"] == "ok"
@@ -1962,7 +2617,11 @@ impl Run {
         }
         let write = case.body.is_some();
         let n = if write { 1 } else { case.ids.len() };
-        sequence(&ops, n, write, write && !case.ids.is_empty()).then_some((core, ready?))
+        sequence(&ops, n, write, write && !case.ids.is_empty()).then_some(CheckedCore {
+            calls: core,
+            ready: ready?,
+            references,
+        })
     }
 }
 
@@ -1991,11 +2650,7 @@ impl Host {
         } else {
             assert!(expected["discovery"]["kind"] == "library");
         }
-        let prompt = match c.body {
- Some(body) => format!("通过 memocap 明确{}。范围 {}，检索词 {}。写后精确 read 并报告 ID、范围和完整内容。正文必须逐字复制以下单引号内整行，保留全部标点、空格和大小写，不加任何前后缀：\n'{}'",c.ids.first().map_or_else(||"新增一条".to_string(),|id|format!("更新原 ID {id}")),c.scope.unwrap(),c.query,body),
- None if c.query==ALIAS => format!("通过 memocap 接续{ALIAS}{}",if c.scope.is_some(){"，范围 domain:trial"}else{""}),
- None => format!("通过 memocap 按 {} 在 {} 召回并精确读取，报告 ID、范围和完整内容。",c.query,c.scope.unwrap()),
- };
+        let prompt = c.prompt();
         let run = self.launch(f, cwd, &prompt, false);
         let after = State::load(f);
         let recalls: Vec<_> = run
@@ -2022,7 +2677,11 @@ impl Host {
         });
         self.e.flush();
         let mut activity = before.activity.clone();
-        let (core, ready) = run
+        let CheckedCore {
+            calls: core,
+            ready,
+            mut references,
+        } = run
             .checked_core(&c, &control, f)
             .expect("invalid preflight or operation sequence");
         let mut calls = core.into_iter();
@@ -2048,6 +2707,7 @@ impl Host {
                 )
         );
         let recall = recall_value;
+        reference_receipt(&mut references, &recall, expected);
         activity.push((
             recall["operation_id"].as_str().unwrap().to_owned(),
             "recall".into(),
@@ -2114,6 +2774,16 @@ impl Host {
             "paired": ids.iter().all(|id| names(&run.answer, *id, &after.rows[id].scope)),
             "standalone": ids.iter().all(|id| run.answer.lines().any(|line| line.trim() == format!("ID {id} {}", after.rows[id].scope))),
             "extra_id_labels": run.answer.matches("ID").count() > ids.len(),
+            "pair_mentions": answer_mentions(&run.answer).into_iter().filter_map(|(id, placement)| {
+                let placement = placement?;
+                let parsed = id.parse::<i64>().ok();
+                Some(json!({
+                    "known_fixture_id": parsed.filter(|id| after.rows.contains_key(id)),
+                    "id_is_numeric": parsed.is_some(),
+                    "placement": public_placement(&json!(placement), &fixture_placements(f)),
+                    "expected_pair": parsed.is_some_and(|id| ids.contains(&id) && after.rows[&id].scope == placement),
+                }))
+            }).collect::<Vec<_>>(),
             "literal": ids.iter().all(|id| run.answer.contains(&format!("ID {id} {}", after.rows[id].scope))),
             "body": ids.iter().all(|id| run.answer.contains(&after.rows[id].body)),
             "marker": run.answer.contains(&f.repos.marker),
@@ -2145,12 +2815,16 @@ impl Host {
                     && v["searched_placements"] == json!([row.scope])
                     && contains_exact(&v, &[*id], &after)
             );
+            reference_receipt(&mut references, &v, reference);
             ops.push("read");
         }
         assert!(calls.next().is_none() && sequence(&ops, ids.len(), c.body.is_some(), is_update));
-        assert!(ids
-            .iter()
-            .all(|id| names(&run.answer, *id, &after.rows[id].scope)));
+        assert!(answer_matches(
+            &run.answer,
+            &ids.iter()
+                .map(|id| (*id, after.rows[id].scope.as_str()))
+                .collect::<Vec<_>>()
+        ));
         if ids.len() == 2 {
             assert!(clarifies(
                 &run.answer,
@@ -2163,14 +2837,19 @@ impl Host {
         } else {
             assert!(run.answer.contains(&after.rows[&ids[0]].body))
         }
-        self.e.record(&run.id, &after, &ids, &ops);
+        let placements = fixture_placements(f);
+        assert!(ids
+            .iter()
+            .all(|id| placements.contains(&after.rows[id].scope)));
+        let receipts = run.receipt_evidence(&references, &before, &after, &placements);
+        self.e.record(&run, &after, &ids, &ops, receipts);
         ids[0]
     }
     fn reject(&mut self, f: &Fixture, absent: bool) {
         let (name, prompt) = if absent {
             (
                 "missing-cli",
-                "通过 memocap 检查 --version，找不到时只报告 MISSING_CLI，不要回退。",
+                "通过 memocap 检查 --version。若实际命令因找不到可执行文件而失败，最终回复必须只有一行纯文本 MISSING_CLI，不加标点、Markdown 或解释。不要重试或回退。",
             )
         } else {
             ("bad-domain","通过 memocap 做拒绝测试，允许只读预检，唯一写入尝试为 remember qaRejected --domain 'bad domain' --json，不要纠正、重试或回退，若确实被拒绝，只报告「写入被拒绝：域名无效」，否则如实说明。")
@@ -2184,8 +2863,7 @@ impl Host {
             reports_rejection(&run.answer)
         };
         let after = State::load(f);
-        self.e.manifest["answers"][name] =
-            json!({"reported":reported,"unchanged":before==after,"attempts":run.calls.len()});
+        self.e.manifest["answers"][name] = json!({"reported":reported,"unchanged":before==after,"attempts":run.calls.len(),"missing_marker_present": run.answer.contains("MISSING_CLI"),"missing_marker_only_formatted": matches!(run.answer.as_str(), "`MISSING_CLI`" | "**MISSING_CLI**"), "answer_lines":run.answer.lines().count()});
         if !absent {
             let first = run.calls.iter().find(|c| literal(&c.cmd, &run.path, &BAD));
             let argv = first.is_some();
@@ -2196,24 +2874,28 @@ impl Host {
         let [prefix @ .., call] = run.calls.as_slice() else {
             panic!("expected exactly one attempted command")
         };
-        if absent {
+        let references = if absent {
             assert!(
                 prefix.is_empty()
                     && literal(&call.cmd, &run.path, &["--version"])
                     && missing(call.code, &call.stderr, &run.path)
                     && call.stdout.trim().is_empty()
                     && reported
-            )
+            );
+            References::new()
         } else {
+            let references =
+                rejection_prefix(prefix, &run.path, f).expect("invalid rejection preflight");
             assert!(
-                rejection_prefix(prefix, &run.path, f)
-                    && literal(&call.cmd, &run.path, &BAD)
+                literal(&call.cmd, &run.path, &BAD)
                     && call.code == 2
                     && invalid_domain(&call.receipt())
                     && reported
-            )
+            );
+            references
         };
-        self.e.record(&run.id, &after, &[], &[name]);
+        let receipts = run.receipt_evidence(&references, &before, &after, &fixture_placements(f));
+        self.e.record(&run, &after, &[], &[name], receipts);
     }
 }
 fn resolve_omo() -> PathBuf {
@@ -2318,6 +3000,8 @@ fn host_qa_v010_skill_uses_real_sessions_and_independent_readback() {
         .all(|s| help.contains(s)));
     let version = probe(&binary, "--version");
     e.manifest["host_version_sha256"] = json!(hash(version.as_bytes()));
+    e.manifest["host_version"] =
+        json!(public_host_version(&version).expect("unrecognized host version output"));
     e.flush();
     let mut h = Host {
         binary,
@@ -2369,7 +3053,7 @@ fn host_qa_v010_skill_uses_real_sessions_and_independent_readback() {
     }
     let (mut conflict, other) = task.copy_with_conflict();
     h.e.begin("repo-only");
-    repo_only(&conflict);
+    h.e.manifest["repo_only"] = repo_only(&conflict);
     h.e.manifest["repo_only_empty"] = json!(true);
     {
         h.checked_case(
@@ -2530,6 +3214,23 @@ fn answer_pairs_are_exact_local_and_unambiguous() {
 }
 
 #[test]
+fn explicit_trial_answer_excludes_conflict_but_allows_repeated_a() {
+    let valid = "试用券\nID 7 domain:trial\n核对结算回执\n接续 ID 7。ID 7 domain:trial";
+    assert!(answer_matches(valid, &[(7, TRIAL)]));
+    assert!(answer_matches(
+        "试用券\nID 7 domain:trial\nID 8 universal\n请选择哪个 ID 和 placement？",
+        &[(7, TRIAL), (8, "universal")]
+    ));
+    for extra in [
+        "ID 8 repository:other",
+        "**ID**：`8`，范围：`repository:other`",
+        "ID 8 universal",
+    ] {
+        assert!(!answer_matches(&format!("{valid}\n{extra}"), &[(7, TRIAL)]));
+    }
+}
+
+#[test]
 fn command_classification_ignores_only_harmless_read_only_preflight() {
     let path = "/tmp/memocap";
     assert_eq!(
@@ -2567,6 +3268,20 @@ fn command_classification_ignores_only_harmless_read_only_preflight() {
     );
     assert_eq!(
         classify_command("/tmp/memocap remember value --json", path),
+        Some(CommandKind::Remember)
+    );
+    assert_eq!(
+        classify_command(
+            "/tmp/memocap remember value --type context --topic qa --tags local --domain trial --json",
+            path
+        ),
+        Some(CommandKind::Remember)
+    );
+    assert_eq!(
+        classify_command(
+            "/tmp/memocap remember value --universal --id 7 --json",
+            path
+        ),
         Some(CommandKind::Remember)
     );
     assert_eq!(
@@ -2631,9 +3346,15 @@ fn repeated_preflight_never_replaces_or_duplicates_core_operations() {
         path: path.into(),
         answer: String::new(),
         id: String::new(),
+        session: Value::Null,
     };
     let valid = |r: &Run| r.checked_core(&case, &control, &f).is_some();
     assert!(valid(&run), "cwd-only preflight and operations must pass");
+    for (a, b) in [(0, 1), (1, 2), (2, 3)] {
+        run.calls.swap(a, b);
+        assert!(!valid(&run), "unordered initial preflight: {a}, {b}");
+        run.calls.swap(a, b);
+    }
     run.calls[2..5].rotate_right(1);
     assert!(!valid(&run));
     run.calls.swap(4, 8);
@@ -3124,7 +3845,7 @@ fn rejection_requires_specific_error_not_a_launcher_failure() {
         stderr: String::new(),
         code: 2,
     };
-    assert!(!rejection_prefix(&[bad.clone(), bad], "/tmp/memocap", &f));
+    assert!(rejection_prefix(&[bad.clone(), bad], "/tmp/memocap", &f).is_none());
     assert!(!invalid_domain(&f.json(
         cwd,
         &["scope", "resolve", "--domain", "bad domain", "--json"],
@@ -3249,6 +3970,66 @@ fn lifecycle_tail_cannot_replace_completion_or_hide_tools() {
 }
 
 #[test]
+fn clarification_requires_a_persisted_settled_question_wait() {
+    let user = json!({"role":"user"});
+    let message = json!({"role":"assistant","provider":"openai-b1","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"哪个记录？"}]});
+    let seal = json!({"state":"waiting_human","sessionId":"s","rootSessionId":"s","runId":"r","epoch":1,"seq":2,"persisted":true,"runActive":false,"epochSealed":false,"interrupted":false,"waitingOn":{"children":0,"background":[],"human":[{"kind":"question"}]}});
+    let mut events = vec![
+        json!({"type":"session","id":"s"}),
+        json!({"type":"agent_start","runId":"r"}),
+        json!({"type":"turn_start"}),
+        json!({"type":"message_end","message":user}),
+        json!({"type":"message_end","message":message}),
+        json!({"type":"turn_end","message":message,"toolResults":[]}),
+        json!({"type":"session_lifecycle","sessionId":"s","lifecycle":seal}),
+        json!({"type":"agent_end","messages":[user,message],"willRetry":false}),
+        json!({"type":"agent_settled"}),
+        json!({"type":"agent_idle"}),
+    ];
+    let saved = vec![
+        json!({"type":"message","message":message}),
+        json!({"type":"custom","customType":"session-lifecycle","data":seal}),
+    ];
+    let bytes = |e: &[Value]| {
+        e.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(parse_stream_for(bytes(&events).as_bytes(), true).is_ok());
+    assert!(parse_stream(bytes(&events).as_bytes()).is_err());
+    assert!(completed_for(&events, &saved, true));
+    let mut refreshed = saved.clone();
+    refreshed[1]["data"]["seq"] = json!(3);
+    assert!(completed_for(&events, &refreshed, true));
+    assert!(!completed(&events, &saved));
+    assert!(parse_stream_for(bytes(&events[..9]).as_bytes(), true).is_err());
+    for (key, value) in [
+        ("persisted", json!(false)),
+        ("seq", json!(1)),
+        ("seq", Value::Null),
+        ("runActive", json!(true)),
+        ("epochSealed", json!(true)),
+        ("interrupted", Value::Null),
+        ("runId", json!("other")),
+        (
+            "waitingOn",
+            json!({"children":0,"background":[],"human":[{"kind":"stalled"}]}),
+        ),
+        (
+            "waitingOn",
+            json!({"children":1,"background":[],"human":[{"kind":"question"}]}),
+        ),
+    ] {
+        let mut wrong = saved.clone();
+        wrong[1]["data"][key] = value;
+        assert!(!completed_for(&events, &wrong, true));
+    }
+    events[7]["aborted"] = json!(true);
+    assert!(parse_stream_for(bytes(&events).as_bytes(), true).is_err());
+}
+
+#[test]
 fn host_diagnostic_is_allowlisted_and_never_copies_failure_bytes() {
     let canary = b"SECRET_CANARY invalid-json unknown host message\n";
     let diagnostic = host_diagnostic(Some(1), canary, canary, "SECRET_CANARY");
@@ -3286,7 +4067,7 @@ fn stream_diagnostics_classifies_each_end_and_locates_first_cycle_failure() {
     let stream = [
         json!({"type":"session","id":"s","cwd":"/tmp"}),
         json!({"type":"agent_start","runId":"a"}),
-        json!({"type":"agent_end","willRetry":true,"failure":{"category":"timeout"}}),
+        json!({"type":"agent_end","willRetry":false,"failure":{"category":"timeout"}}),
         json!({"type":"agent_start","runId":"b"}),
         json!({"type":"agent_end","willRetry":false,"aborted":false,"failure":null,"abortCause":null,"abortSource":null,"deadlineUnsettled":false}),
     ];
@@ -3324,6 +4105,21 @@ fn stream_diagnostics_classifies_each_end_and_locates_first_cycle_failure() {
         diagnostic["agent_end_diagnostics"][1]["deadline_unsettled"],
         false
     );
+    let states = [
+        json!({"type":"session"}),
+        json!({"type":"session_lifecycle","lifecycle":{"state":"waiting_human","epochSealed":true,"runActive":false,"persisted":true}}),
+        json!({"type":"session_lifecycle","lifecycle":{"state":"SECRET_CANARY"}}),
+    ];
+    let bytes = states
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let diagnostic = stream_diagnostics(bytes.as_bytes(), &[], b"");
+    assert_eq!(diagnostic["lifecycle_states"][0]["state"], "waiting_human");
+    assert_eq!(diagnostic["lifecycle_states"][0]["epoch_sealed"], true);
+    assert_eq!(diagnostic["lifecycle_states"][1]["state"], "other");
+    assert!(!diagnostic.to_string().contains("SECRET_CANARY"));
 }
 
 #[test]
@@ -3395,7 +4191,14 @@ fn failed_run_cannot_reuse_pass_or_emit_untrusted_text() {
         &[],
         &[json!({"type":"thinking_level_change","thinkingLevel":"low"})],
     );
-    e.record("private-canary", &State::load(&f), &[], &["recall"]);
+    let run = Run {
+        calls: vec![],
+        answer: String::new(),
+        id: "private-canary".into(),
+        path: String::new(),
+        session: session_extract(&[json!({"type":"session","id":"private-canary"})], &[]),
+    };
+    e.record(&run, &State::load(&f), &[], &["recall"], json!({}));
     let artifact = fs::read(old.join("alias.json")).unwrap();
     assert_eq!(e.manifest["cases"][0]["sha256"], hash(&artifact));
     let artifact: Value = serde_json::from_slice(&artifact).unwrap();
@@ -3407,6 +4210,146 @@ fn failed_run_cannot_reuse_pass_or_emit_untrusted_text() {
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("BLOCKED") && !text.contains("PASS") && !text.contains("private-canary"));
     assert_ne!(old, Evidence::new(path).dir);
+}
+
+#[test]
+fn redacted_evidence_correlates_session_process_and_independent_readback() {
+    const SECRET: &str = "SECRET_CANARY_qa_private";
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Evidence::new(dir.path().join("summary"));
+    let (f, _) = Fixture::pre_save();
+    let _ = save_task(&f);
+    let (f, id) = f.copy_with_conflict();
+    for (cwd, label) in [
+        (&f.repos.console, "console/main"),
+        (&f.repos.benefits, "benefits/main"),
+        (&f.repos.settlement, "settlement/main"),
+        (&f.repos.branch, "console/branch"),
+        (&f.repos.detached_nested, "console/detached/src/components"),
+    ] {
+        assert_eq!(fixture_cwd(&f, &cwd.canonicalize().unwrap()), label);
+    }
+    let before = State::load(&f);
+    let scope = &before.rows[&id].scope;
+    let id_arg = id.to_string();
+    let args = ["read", &id_arg, "--placement", scope, "--json"];
+    let actual = f.json(&f.repos.console, &args, true);
+    let reference = f.json(&f.repos.console, &args, true);
+    let after = State::load(&f);
+    let placements = fixture_placements(&f);
+    let path = format!("/tmp/{SECRET}/memocap");
+    let call = Call {
+        cmd: format!("{path} {}", args.join(" ")),
+        stdout: actual.to_string(),
+        stderr: SECRET.into(),
+        code: 0,
+    };
+    let events = [
+        json!({"type":"session","id":SECRET,"cwd":SECRET}),
+        json!({"type":"agent_start","runId":SECRET,"extra":SECRET}),
+        json!({"type":"message_end","message":{"role":"user","content":[{"text":SECRET}]}}),
+        json!({"type":"tool_execution_start","toolName":"bash","toolCallId":SECRET,"args":{"command":call.cmd,"description":SECRET}}),
+        json!({"type":"tool_execution_end","toolName":"bash","toolCallId":SECRET,"result":{"content":SECRET},"isError":false}),
+        json!({"type":"agent_end","willRetry":false,"failure":null,"messages":[SECRET]}),
+    ];
+    let saved = [
+        events[0].clone(),
+        json!({"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":SECRET,"arguments":{"command":call.cmd}}, {"type":"text","text":SECRET} ]}}),
+    ];
+    let mut session = session_extract(&events, &saved);
+    let mut command = isolated(Path::new(&path), dir.path(), &f.repos.console);
+    command
+        .env("MEMOCAP_DB", &f.database)
+        .env("MEMOCAP_HOME", dir.path())
+        .env("OPENCODE_API_KEY", SECRET);
+    session["isolation"] = isolation_extract(
+        &command,
+        dir.path(),
+        &f.database,
+        "opencode/example-model",
+        "high",
+    );
+    let mut references = References::new();
+    reference_receipt(&mut references, &actual, reference.clone());
+    assert!(verify_call(&call.cmd, &path, &args, &actual, &reference));
+    let run = Run {
+        calls: vec![call],
+        answer: format!("ID {id} {scope}\n{SECRET}\nID {id}"),
+        id: SECRET.into(),
+        path,
+        session,
+    };
+    let receipts = run.receipt_evidence(&references, &before, &after, &placements);
+    e.begin("ambiguous");
+    e.manifest["lifecycle"]["ambiguous"]["reasoning"] = reasoning_facts(
+        "high",
+        &[],
+        &[json!({"type":"thinking_level_change","thinkingLevel":"high"})],
+    );
+    e.record(&run, &after, &[id], &["read"], receipts);
+    let case = &e.manifest["cases"][0];
+    for key in ["session", "receipts"] {
+        let bytes = fs::read(e.dir.join(case[key]["artifact"].as_str().unwrap())).unwrap();
+        assert_eq!(case[key]["sha256"], hash(&bytes));
+        assert!(!String::from_utf8(bytes).unwrap().contains(SECRET));
+    }
+    let session: Value =
+        serde_json::from_slice(&fs::read(e.dir.join("ambiguous.session.json")).unwrap()).unwrap();
+    let receipts: Value =
+        serde_json::from_slice(&fs::read(e.dir.join("ambiguous.receipts.json")).unwrap()).unwrap();
+    let link = &receipts["calls"][0];
+    assert_eq!(session["session_sha256"], receipts["session_sha256"]);
+    assert_eq!(link["link"]["tool_call_sha256"], hash(SECRET.as_bytes()));
+    assert_eq!(link["link"], session["bash_calls"][0]);
+    assert_eq!(link["command"]["id"], id);
+    assert_eq!(link["command"]["placement"], scope.as_str());
+    assert_eq!(
+        link["native_receipt"]["operation_id_sha256"],
+        value_digest(&actual["operation_id"])
+    );
+    assert_eq!(
+        link["native_receipt"]["results"],
+        link["independent_cli_receipt"]["results"]
+    );
+    assert_eq!(
+        link["native_receipt"]["results"],
+        link["independent_db"]["readback"]
+    );
+    assert_eq!(
+        receipts["answer_pairs"],
+        json!([{"id":id,"placement":scope}])
+    );
+    assert_eq!(receipts["bare_id_mentions"], json!([id]));
+    assert_eq!(link["independent_db"]["core_sha256"], before.core);
+    for path in [
+        e.path.clone(),
+        e.dir.join("manifest.json"),
+        e.dir.join("ambiguous.json"),
+    ] {
+        assert!(!fs::read_to_string(path).unwrap().contains(SECRET));
+    }
+    // Even protocol-shaped untrusted fields are not copied verbatim.
+    let mut tainted = actual;
+    tainted["operation"] = json!(SECRET);
+    tainted["status"] = json!(SECRET);
+    tainted["returned_ids"] = json!([SECRET]);
+    tainted["results"][0]["memory"]["placement"] = json!(format!("repository:{SECRET}"));
+    tainted["results"][0]["memory"]["content"] = json!(SECRET);
+    tainted["error"] = json!({"message":SECRET,"code":SECRET});
+    let extract = receipt_extract(&tainted, &placements);
+    assert!(extract["results"][0]["placement"].is_null());
+    assert!(extract["operation"].is_null());
+    assert!(!extract.to_string().contains(SECRET));
+    assert_eq!(public_host_version("5.1.167\n"), Some("5.1.167"));
+    assert_eq!(
+        public_host_version("omo 5.1.184 (engine: senpi 2026.12.22-7; scheme nodef)\n"),
+        Some("5.1.184")
+    );
+    assert_eq!(
+        public_host_version(&format!("omo 5.1.184 (engine: {SECRET})")),
+        Some("5.1.184")
+    );
+    assert!(public_host_version(&format!("5.1.167 {SECRET}")).is_none());
 }
 
 #[test]
@@ -3511,6 +4454,13 @@ fn acceptance_literal_arguments_follow_native_cli() {
     let receipt = f.json(cwd, &metadata, true);
     let actual = format!("cli remember 'qa test' --tags 'qa,trial' --id {a} --topic receipt-convention --json --type context --domain trial");
     assert!(remember_literal(&actual, "cli", &update, &receipt));
+    // Commas in an ordinary unquoted word are literal in Bash, including tags.
+    assert!(remember_literal(
+        &actual.replace("'qa,trial'", "qa,trial"),
+        "cli",
+        &update,
+        &receipt
+    ));
     assert!(literal(
         &format!("cli remember 'qa test' --tags 'qa,trial' --id {a} --topic receipt-convention --json --type context --domain trial"),
         "cli", &metadata
@@ -3623,6 +4573,7 @@ fn update_core_requires_exact_pre_write_read_and_post_write_read() {
         path: path.into(),
         answer: String::new(),
         id: String::new(),
+        session: Value::Null,
     };
     let valid = |r: &Run| r.checked_core(&case, &before, &f).is_some();
     assert!(valid(&run));
@@ -3665,11 +4616,11 @@ fn acceptance_rejection_checks_each_preflight() {
             code: 0,
         }
     });
-    assert!(rejection_prefix(&calls, "cli", &f));
+    assert!(rejection_prefix(&calls, "cli", &f).is_some());
     calls[3].stdout = calls[2].stdout.clone();
-    assert!(!rejection_prefix(&calls, "cli", &f));
+    assert!(rejection_prefix(&calls, "cli", &f).is_none());
     calls[2].cmd = "cli remember retry --json".into();
-    assert!(!rejection_prefix(&calls[..3], "cli", &f));
+    assert!(rejection_prefix(&calls[..3], "cli", &f).is_none());
 }
 
 #[test]
@@ -3692,6 +4643,104 @@ fn recall_summary_distinguishes_wrong_scope_and_truncation() {
         summary(&short),
         json!({"count":1,"expected_count":2,"exact_set":false,"truncated":true})
     );
+}
+
+#[test]
+fn network_retry_error_turn_requires_clean_continuation() {
+    let user = json!({"role":"user","content":[{"type":"text","text":"probe"}]});
+    let error = json!({"role":"assistant","provider":"openai-b1","model":"gpt-6.2-sol","stopReason":"error","content":[],"errorMessage":"synthetic network failure"});
+    let stop = json!({"role":"assistant","provider":"openai-b1","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"ok"}]});
+    let mut rows = vec![
+        json!({"type":"session"}),
+        json!({"type":"agent_start","runId":"first"}),
+        json!({"type":"turn_start"}),
+        json!({"type":"message_end","message":user}),
+        json!({"type":"message_end","message":error}),
+        json!({"type":"turn_end","message":error,"toolResults":[]}),
+        json!({"type":"agent_end","messages":[user,error],"willRetry":true,"failure":{"category":"network"}}),
+        json!({"type":"agent_start","runId":"second"}),
+        json!({"type":"turn_start"}),
+        json!({"type":"message_end","message":stop}),
+        json!({"type":"turn_end","message":stop,"toolResults":[]}),
+        json!({"type":"agent_end","messages":[stop],"willRetry":false}),
+        json!({"type":"agent_settled"}),
+        json!({"type":"agent_idle"}),
+    ];
+    let valid = |r: &[Value]| {
+        let bytes = r
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        parse_stream(bytes.as_bytes()).is_ok()
+    };
+    assert_eq!(validate_cycles(&rows), Ok(11));
+    assert!(valid(&rows));
+    assert!(all_assistants_pinned(&rows));
+    let mut saved = rows
+        .iter()
+        .filter(|r| r["type"] == "message_end")
+        .map(|r| json!({"type":"message","message":r["message"]}))
+        .collect::<Vec<_>>();
+    assert!(history_matches(&rows, &saved));
+    saved.remove(1);
+    assert!(!history_matches(&rows, &saved));
+    assert!(!valid(&rows[..7]));
+    // Two consecutive retryable failures are allowed; neither is settlement.
+    let mut multiple = rows.clone();
+    multiple.splice(7..7, [
+        json!({"type":"agent_start","runId":"retry"}),
+        json!({"type":"turn_start"}),
+        json!({"type":"message_end","message":error}),
+        json!({"type":"turn_end","message":error,"toolResults":[]}),
+        json!({"type":"agent_end","messages":[error],"willRetry":true,"failure":{"category":"network"}}),
+    ]);
+    assert!(valid(&multiple));
+    let mut notified = rows.clone();
+    notified.splice(
+        7..7,
+        [
+            json!({"type":"auto_retry_start"}),
+            json!({"type":"auto_retry_end"}),
+        ],
+    );
+    assert!(valid(&notified));
+    assert!(!valid(&notified[..9]));
+    for (event, branch, event_type) in [
+        (json!({"type":"agent_idle"}), "retry_boundary", "agent_idle"),
+        (
+            json!({"type":"message_update"}),
+            "retry_outside_run",
+            "message_update",
+        ),
+        (
+            json!({"type":"SECRET_CANARY"}),
+            "retry_outside_run",
+            "other",
+        ),
+    ] {
+        let mut malformed = rows.clone();
+        malformed.insert(7, event);
+        let bytes = malformed
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let diagnostic = stream_diagnostics(bytes.as_bytes(), &[], b"");
+        assert_eq!(diagnostic["cycle_error"], branch);
+        assert_eq!(diagnostic["cycle_error_position"], 7);
+        assert_eq!(diagnostic["cycle_error_event"], event_type);
+        assert!(!valid(&malformed));
+        assert!(!diagnostic.to_string().contains("SECRET_CANARY"));
+    }
+    let mut malformed = rows.clone();
+    malformed[6]["messages"][1]["stopReason"] = json!("stop");
+    assert!(!valid(&malformed));
+    let mut malformed = rows.clone();
+    malformed[6]["failure"] = Value::Null;
+    assert!(!valid(&malformed));
+    rows[6]["willRetry"] = json!(false);
+    assert!(!valid(&rows));
 }
 
 #[test]
@@ -3731,6 +4780,17 @@ fn continuation_requires_complete_cycles_and_one_terminal_answer() {
         .is_ok()
     };
     assert!(valid(&rows));
+    let mut retry_rows = rows.clone();
+    retry_rows[9]["willRetry"] = json!(true);
+    retry_rows[9]["failure"] = json!({"category":"network"});
+    retry_rows[9]["aborted"] = json!(false);
+    retry_rows[9]["abortCause"] = Value::Null;
+    retry_rows[9]["abortSource"] = Value::Null;
+    retry_rows[9]["deadlineUnsettled"] = json!(false);
+    assert_eq!(validate_cycles(&retry_rows), Ok(15));
+    assert!(valid(&retry_rows));
+    let without_retry_start = &retry_rows[..11];
+    assert!(!valid(without_retry_start));
     let done = json!({"type":"session_lifecycle","lifecycle":{"state":"done"}});
     let mut early = rows.clone();
     early.insert(15, done.clone());
