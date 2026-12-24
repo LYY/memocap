@@ -94,17 +94,11 @@ pub(crate) fn open(path: &Path, timeout: Duration) -> Result<(Connection, super:
 /// Open an existing 2.3 database for a narrowly scoped maintenance operation.
 /// This deliberately never creates directories, initializes schema, or runs a migration.
 pub(crate) fn open_existing_writable(path: &Path, timeout: Duration) -> Result<Connection> {
-    let resolved = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()?
-        .join(
-            path.file_name()
-                .ok_or_else(|| anyhow::anyhow!("database path needs a filename"))?,
-        );
+    if path.file_name().is_none() {
+        anyhow::bail!("database path needs a filename");
+    }
     let connection = Connection::open_with_flags(
-        resolved,
+        path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,

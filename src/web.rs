@@ -24,9 +24,88 @@ tokio::task_local! {
     static REQUEST_ID: String;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirectoryIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl DirectoryIdentity {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DatabasePinError {
+    Missing,
+    Unavailable,
+}
+
+struct DatabasePin {
+    path: PathBuf,
+    anchor: PathBuf,
+    missing: Vec<OsString>,
+    anchor_identity: DirectoryIdentity,
+    parent_identity: std::sync::Mutex<Option<DirectoryIdentity>>,
+}
+
+impl DatabasePin {
+    fn verified_path(&self) -> Result<PathBuf, DatabasePinError> {
+        let anchor = std::fs::symlink_metadata(&self.anchor).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                DatabasePinError::Missing
+            } else {
+                DatabasePinError::Unavailable
+            }
+        })?;
+        if anchor.is_symlink()
+            || !anchor.is_dir()
+            || DirectoryIdentity::from_metadata(&anchor) != self.anchor_identity
+        {
+            return Err(DatabasePinError::Unavailable);
+        }
+        if !self.missing.is_empty() {
+            let mut current = self.anchor.clone();
+            for component in &self.missing {
+                current.push(component);
+                let metadata = std::fs::symlink_metadata(&current).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        DatabasePinError::Missing
+                    } else {
+                        DatabasePinError::Unavailable
+                    }
+                })?;
+                if metadata.is_symlink() || !metadata.is_dir() {
+                    return Err(DatabasePinError::Unavailable);
+                }
+            }
+            let metadata =
+                std::fs::symlink_metadata(&current).map_err(|_| DatabasePinError::Unavailable)?;
+            let current_identity = DirectoryIdentity::from_metadata(&metadata);
+            let mut parent_identity = self
+                .parent_identity
+                .lock()
+                .map_err(|_| DatabasePinError::Unavailable)?;
+            match *parent_identity {
+                Some(expected) if expected != current_identity => {
+                    return Err(DatabasePinError::Unavailable)
+                }
+                Some(_) => {}
+                None => *parent_identity = Some(current_identity),
+            }
+        }
+        Ok(self.path.clone())
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
-    db: Option<PathBuf>,
+    db: Option<Arc<DatabasePin>>,
     origin: String,
     csrf: String,
     slots: Arc<Semaphore>,
@@ -34,10 +113,28 @@ struct AppState {
 }
 
 impl AppState {
-    fn database(&self) -> Result<PathBuf, ApiError> {
+    fn database_name(&self) -> String {
         self.db
-            .clone()
-            .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))
+            .as_ref()
+            .and_then(|pin| pin.path.file_name())
+            .and_then(|value| value.to_str())
+            .unwrap_or("memocap.db")
+            .to_owned()
+    }
+
+    fn database(&self) -> Result<PathBuf, ApiError> {
+        let pin = self
+            .db
+            .as_deref()
+            .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
+        pin.verified_path().map_err(|error| match error {
+            DatabasePinError::Missing => {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "not_initialized")
+            }
+            DatabasePinError::Unavailable => {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
+            }
+        })
     }
 }
 
@@ -212,7 +309,7 @@ pub fn run_blocking(db: PathBuf) -> anyhow::Result<()> {
     runtime.block_on(run(db))
 }
 
-fn pin_database_path(path: PathBuf) -> anyhow::Result<PathBuf> {
+fn pin_database_path(path: PathBuf) -> anyhow::Result<DatabasePin> {
     let path = if path.is_absolute() {
         path
     } else {
@@ -250,17 +347,35 @@ fn pin_database_path(path: PathBuf) -> anyhow::Result<PathBuf> {
             Err(error) => return Err(error.into()),
         }
     };
+    let anchor = resolved_parent.clone();
+    let anchor_meta = std::fs::symlink_metadata(&anchor)?;
+    if anchor_meta.is_symlink() || !anchor_meta.is_dir() {
+        anyhow::bail!("database parent path is not a directory");
+    }
+    let anchor_identity = DirectoryIdentity::from_metadata(&anchor_meta);
+    missing.reverse();
     let mut resolved = resolved_parent;
-    for component in missing.iter().rev() {
+    for component in &missing {
         resolved.push(component);
     }
     resolved.push(filename);
-    Ok(resolved)
+    let parent_identity = if missing.is_empty() {
+        Some(anchor_identity)
+    } else {
+        None
+    };
+    Ok(DatabasePin {
+        path: resolved,
+        anchor,
+        missing,
+        anchor_identity,
+        parent_identity: std::sync::Mutex::new(parent_identity),
+    })
 }
 
 async fn run(db: PathBuf) -> anyhow::Result<()> {
     let db = match pin_database_path(db) {
-        Ok(path) => Some(path),
+        Ok(pin) => Some(Arc::new(pin)),
         // Without a resolved location, never retry the configured alias at request time.
         Err(error) if error.is::<std::io::Error>() => None,
         Err(error) => return Err(error),
@@ -502,12 +617,17 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
 }
 
 async fn status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let db = state.database()?;
-    let name = db
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("memocap.db")
-        .to_owned();
+    let name = state.database_name();
+    let db = match state.database() {
+        Ok(db) => db,
+        Err(error) if error.code == "not_initialized" => {
+            return Ok(Json(serde_json::json!({
+                "readiness": "not_initialized",
+                "database": name
+            })))
+        }
+        Err(error) => return Err(error),
+    };
     let readiness = match blocking(&state, move || {
         crate::workbench_read::WorkbenchRead::new(db).readiness()
     })

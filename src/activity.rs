@@ -37,17 +37,14 @@ pub fn record_after_commit(core_path: &Path, event: &ActivityEvent) -> ActivityS
 impl ActivityStore {
     pub fn open_readonly(core_path: &Path) -> Result<Self> {
         let path = core_path.to_path_buf();
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let filename = path
-            .file_name()
-            .ok_or_else(|| ActivityError::InvalidInput("activity path needs a filename".into()))?;
-        let resolved = parent.canonicalize()?.join(filename);
-        let identity = workbench::FileIdentity::at(&resolved)?;
-        let connection = schema::open_readonly(&resolved)?;
-        if identity != workbench::FileIdentity::at(&resolved)? {
+        if path.file_name().is_none() {
+            return Err(ActivityError::InvalidInput(
+                "activity path needs a filename".into(),
+            ));
+        }
+        let identity = workbench::FileIdentity::at(&path)?;
+        let connection = schema::open_readonly(&path)?;
+        if identity != workbench::FileIdentity::at(&path)? {
             return Err(ActivityError::Conflict);
         }
         Ok(Self {

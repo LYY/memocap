@@ -523,6 +523,152 @@ fn web_pins_the_database_parent_before_a_symlink_retarget() {
         .contains("retargeted second database"));
 }
 
+#[cfg(unix)]
+#[test]
+fn web_rejects_existing_parent_replaced_by_a_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let first = directory.path().join("first");
+    let second = directory.path().join("second");
+    fs::create_dir(&first).expect("first directory");
+    fs::create_dir(&second).expect("second directory");
+    let seed = |path: &Path, content: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+            .args(["remember", content, "--universal", "--json"])
+            .env("MEMOCAP_DB", path)
+            .env("HOME", directory.path())
+            .env("TMPDIR", directory.path())
+            .env_remove("MEMOCAP_ADDR")
+            .env_remove("MEMOCAP_URL")
+            .env_remove("MEMOCAP_ADDRESS")
+            .output()
+            .expect("seed database");
+        assert!(output.status.success(), "{output:?}");
+    };
+    let first_db = first.join("fixture.db");
+    let second_db = second.join("fixture.db");
+    seed(&first_db, "pinned existing first database");
+    seed(&second_db, "retargeted replacement database");
+    let first_snapshot = logical_database_snapshot(&first_db);
+    let second_snapshot = logical_database_snapshot(&second_db);
+    let renamed = directory.path().join("first-real");
+
+    let process = WebProcess::start_with_db(Some(&first_db));
+    let initial = response_json(
+        &process.get("/api/memories?placement=universal&limit=20&offset=0"),
+        200,
+    );
+    assert!(initial
+        .to_string()
+        .contains("pinned existing first database"));
+    assert!(!initial
+        .to_string()
+        .contains("retargeted replacement database"));
+    let csrf = response_json(&process.get("/api/bootstrap"), 200)["csrf"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    fs::rename(&first, &renamed).expect("move existing parent");
+    symlink(&second, &first).expect("replace existing parent with symlink");
+
+    let responses = [
+        process.get("/api/status"),
+        process.get("/api/memories?placement=universal&limit=20&offset=0"),
+        process.get("/api/activity?phase=write&as_of=2999-01-01T00%3A00%3A00Z&limit=20&offset=0"),
+        process.get("/api/analytics?from=2000-01-01T00%3A00%3A00Z&to=2999-01-01T00%3A00%3A00Z&as_of=2999-01-01T00%3A00%3A00Z"),
+        process.post(
+            "/api/activity/cleanup/preview",
+            &cleanup_window().to_string(),
+            &csrf,
+        ),
+    ];
+    for response in responses {
+        assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+        assert!(
+            !response.contains("retargeted replacement database"),
+            "{response}"
+        );
+        assert!(response.contains("\"code\":\"unavailable\""), "{response}");
+    }
+    assert_eq!(
+        logical_database_snapshot(&renamed.join("fixture.db")),
+        first_snapshot
+    );
+    assert_eq!(logical_database_snapshot(&second_db), second_snapshot);
+}
+
+#[cfg(unix)]
+#[test]
+fn web_rejects_missing_parent_created_as_a_symlink_after_startup() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let second = directory.path().join("second");
+    fs::create_dir(&second).expect("second directory");
+    let seed = |path: &Path, content: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+            .args(["remember", content, "--universal", "--json"])
+            .env("MEMOCAP_DB", path)
+            .env("HOME", directory.path())
+            .env("TMPDIR", directory.path())
+            .env_remove("MEMOCAP_ADDR")
+            .env_remove("MEMOCAP_URL")
+            .env_remove("MEMOCAP_ADDRESS")
+            .output()
+            .expect("seed database");
+        assert!(output.status.success(), "{output:?}");
+    };
+    let second_db = second.join("fixture.db");
+    seed(&second_db, "retargeted missing-parent database");
+    let second_snapshot = logical_database_snapshot(&second_db);
+    let later = directory.path().join("later");
+    let configured = later.join("fixture.db");
+
+    let process = WebProcess::start_with_db(Some(&configured));
+    let status = response_json(&process.get("/api/status"), 200);
+    assert_eq!(status["readiness"], "not_initialized");
+    assert_eq!(status["database"], "fixture.db");
+    assert!(
+        !later.exists(),
+        "readiness must not create a missing parent"
+    );
+    let missing = process.get("/api/memories?placement=universal&limit=20&offset=0");
+    assert!(missing.starts_with("HTTP/1.1 503"), "{missing}");
+    assert!(
+        missing.contains("\"code\":\"not_initialized\""),
+        "{missing}"
+    );
+    assert!(!later.exists());
+    let csrf = response_json(&process.get("/api/bootstrap"), 200)["csrf"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    symlink(&second, &later).expect("create missing parent as symlink");
+    let responses = [
+        process.get("/api/status"),
+        process.get("/api/memories?placement=universal&limit=20&offset=0"),
+        process.get("/api/activity?phase=write&as_of=2999-01-01T00%3A00%3A00Z&limit=20&offset=0"),
+        process.get("/api/analytics?from=2000-01-01T00%3A00%3A00Z&to=2999-01-01T00%3A00%3A00Z&as_of=2999-01-01T00%3A00%3A00Z"),
+        process.post(
+            "/api/activity/cleanup/preview",
+            &cleanup_window().to_string(),
+            &csrf,
+        ),
+    ];
+    for response in responses {
+        assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+        assert!(
+            !response.contains("retargeted missing-parent database"),
+            "{response}"
+        );
+        assert!(response.contains("\"code\":\"unavailable\""), "{response}");
+    }
+    assert_eq!(logical_database_snapshot(&second_db), second_snapshot);
+}
+
 #[test]
 fn initialized_database_exposes_read_pages_and_confirmed_activity_cleanup() {
     let directory = tempfile::tempdir().expect("fixture directory");
