@@ -20,18 +20,18 @@ local deployment and operations.
 ## Install
 
 Choose a published [GitHub Release](https://github.com/LYY/memocap/releases)
-and its native asset for your platform. Future releases using the new naming
+and its native asset for your platform. Native releases using this naming
 contract publish `memocap-linux-x86_64` and `memocap-macos-arm64`, each with a
 same-named `.sha256` manifest. Published v0.9.1 and v0.9.2 retain their original
 asset names, `memocap-x86_64-unknown-linux-gnu` and
 `memocap-aarch64-apple-darwin`.
 
-For example, install v0.9.2 as shown below. For a later release, set both
+For example, install v0.10.0 as shown below. For another release, set both
 `version` and `asset` to the selected release version and actual asset name.
 
 ```sh
-version=0.9.2
-asset=memocap-x86_64-unknown-linux-gnu   # or memocap-aarch64-apple-darwin on macOS arm64
+version=0.10.0
+asset=memocap-linux-x86_64   # or memocap-macos-arm64 on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
 curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&

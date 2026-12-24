@@ -53,6 +53,63 @@ jobs:
           "${run[@]}" "$binary" --repo "$home/A" remember "CI smoke" --json >/dev/null
           recalled="$("${run[@]}" "$binary" --repo "$home/A" recall "CI smoke" --json)"
           grep -q "CI smoke" <<< "$recalled"
+          repo_root="$PWD"
+          clean_path="$home/empty-path"
+          mkdir -p "$clean_path" "$home/unrelated"
+          web_smoke() {
+            local db="$1" readiness="$2"
+            local log="$home/web-${readiness}.log"
+            local before=""
+            if [ -f "$db" ]; then
+              before="$(sha256sum "$db" | awk '{print $1}')"
+            fi
+            (
+              cd "$home/unrelated"
+              exec env -i PATH="$clean_path" HOME="$home" MEMOCAP_DB="$db" "$binary" web
+            ) >"$log" 2>&1 &
+            local pid=$!
+            local origin=""
+            for _ in $(seq 1 100); do
+              origin="$(sed -n 's#^\(http://127\.0\.0\.1:[0-9][0-9]*\)$#\1#p' "$log" | head -n 1)"
+              if [ -n "$origin" ]; then
+                break
+              fi
+              if ! kill -0 "$pid" 2>/dev/null; then
+                cat "$log" >&2
+                return 1
+              fi
+              sleep 0.1
+            done
+            if [ -z "$origin" ]; then
+              cat "$log" >&2
+              kill -INT "$pid" 2>/dev/null || true
+              wait "$pid" || true
+              return 1
+            fi
+            grep -Eq '^http://127\.0\.0\.1:[0-9]+$' <<< "$origin"
+            curl --noproxy '*' --fail --silent --show-error "$origin/" | cmp - "$repo_root/web/index.html"
+            for asset in app.js api.js memories.js search.js activity.js analytics.js components.js styles.css; do
+              curl --noproxy '*' --fail --silent --show-error "$origin/assets/$asset" | cmp - "$repo_root/web/assets/$asset"
+            done
+            local bootstrap status wrong_host
+            bootstrap="$(curl --noproxy '*' --fail --silent --show-error -H 'sec-fetch-site: same-origin' -H 'x-memocap-request: 1' "$origin/api/bootstrap")"
+            grep -Eq '^\{"csrf":"[0-9a-f]{64}"\}$' <<< "$bootstrap"
+            status="$(curl --noproxy '*' --fail --silent --show-error -H 'sec-fetch-site: same-origin' -H 'x-memocap-request: 1' "$origin/api/status")"
+            grep -q "\"readiness\":\"$readiness\"" <<< "$status"
+            wrong_host="$(curl --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' -H 'Host: localhost' "$origin/")"
+            [ "$wrong_host" = "403" ]
+            kill -INT "$pid"
+            wait "$pid"
+            if [ -n "$before" ]; then
+              local after
+              after="$(sha256sum "$db" | awk '{print $1}')"
+              [ "$before" = "$after" ]
+            else
+              [ ! -e "$db" ]
+            fi
+          }
+          web_smoke "$home/missing.db" not_initialized
+          web_smoke "$home/smoke.db" ready
 
   release-build:
     name: build (${{ matrix.target }})

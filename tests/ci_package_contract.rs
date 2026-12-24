@@ -200,12 +200,39 @@ fn native_build_precedes_rust_tests_and_isolated_binary_checks() {
         "remember \"CI smoke\" --json",
         "recall \"CI smoke\" --json",
         "mktemp -d",
+        "repo_root=\"$PWD\"",
+        "clean_path=\"$home/empty-path\"",
+        "mkdir -p \"$clean_path\" \"$home/unrelated\"",
+        "cd \"$home/unrelated\"",
+        "exec env -i PATH=\"$clean_path\" HOME=\"$home\" MEMOCAP_DB=\"$db\" \"$binary\" web",
+        "grep -Eq '^http://127\\.0\\.0\\.1:[0-9]+$' <<< \"$origin\"",
+        "curl --noproxy '*' --fail --silent --show-error \"$origin/\" | cmp - \"$repo_root/web/index.html\"",
+        "for asset in app.js api.js memories.js search.js activity.js analytics.js components.js styles.css; do",
+        "curl --noproxy '*' --fail --silent --show-error \"$origin/assets/$asset\" | cmp - \"$repo_root/web/assets/$asset\"",
+        "-H 'sec-fetch-site: same-origin' -H 'x-memocap-request: 1' \"$origin/api/bootstrap\"",
+        "grep -Eq '^\\{\"csrf\":\"[0-9a-f]{64}\"\\}$' <<< \"$bootstrap\"",
+        "-H 'sec-fetch-site: same-origin' -H 'x-memocap-request: 1' \"$origin/api/status\"",
+        "grep -q \"\\\"readiness\\\":\\\"$readiness\\\"\" <<< \"$status\"",
+        "-H 'Host: localhost' \"$origin/\"",
+        "[ \"$wrong_host\" = \"403\" ]",
+        "kill -INT \"$pid\"",
+        "wait \"$pid\"",
+        "kill -INT \"$pid\"\n            wait \"$pid\"",
+        "[ \"$before\" = \"$after\" ]",
+        "[ ! -e \"$db\" ]",
+        "web_smoke \"$home/missing.db\" not_initialized",
+        "web_smoke \"$home/smoke.db\" ready",
     ] {
         assert!(
             smoke.contains(required),
             "missing isolated check {required}"
         );
     }
+    let missing = smoke
+        .find("web_smoke \"$home/missing.db\" not_initialized")
+        .unwrap();
+    let ready = smoke.find("web_smoke \"$home/smoke.db\" ready").unwrap();
+    assert!(missing < ready);
 }
 
 #[test]

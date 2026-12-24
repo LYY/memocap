@@ -13,7 +13,7 @@ they do not claim publication, a local update, or runtime verification.
 - No Node.js, npm, opencode host, background service, or network service is
   required.
 
-Future releases using the new naming contract publish exactly two native
+Native releases using this naming contract publish exactly two native
 binaries, each with a `.sha256` manifest:
 
 - Linux x86_64: `memocap-linux-x86_64`
@@ -30,13 +30,13 @@ Windows is not a supported target.
 Choose the asset for your platform, download it with its checksum manifest,
 verify it, install it on `PATH`, and check the version:
 
-The example uses the published v0.9.2 release. For a later release, select its
+The example uses the v0.10.0 release. For another release, select its
 published version and actual asset name together from the
 [GitHub Releases page](https://github.com/LYY/memocap/releases).
 
 ```sh
-version=0.9.2
-asset=memocap-x86_64-unknown-linux-gnu   # memocap-aarch64-apple-darwin on macOS arm64
+version=0.10.0
+asset=memocap-linux-x86_64   # memocap-macos-arm64 on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
 curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
@@ -83,7 +83,7 @@ The binary works without any Skill. If your agent host supports manually
 installed Skills, use the source file matching the binary's release tag:
 
 1. Run `memocap --version` and identify its exact published tag (for example,
-   `v0.10.0` once published).
+   `v0.10.0`).
 2. Open the [repository tags](https://github.com/LYY/memocap/tags), select
    that tag, and retrieve `skills/memocap/SKILL.md` from it, not from the
    moving default branch. Review the file before installing it.

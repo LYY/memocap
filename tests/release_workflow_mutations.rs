@@ -141,6 +141,54 @@ fn release_contract_rejects_native_build_and_smoke_mutations() {
             "true # skip recall smoke",
         ),
         (
+            "web_binary=\"$PWD/$binary\"",
+            "web_binary=\"$binary\"",
+        ),
+        (
+            "exec env -i PATH=\"$clean_path\" HOME=\"$home\" MEMOCAP_DB=\"$db\" \"$web_binary\" web",
+            "true # skip web server",
+        ),
+        (
+            "for asset in app.js api.js memories.js search.js activity.js analytics.js components.js styles.css; do",
+            "for asset in app.js; do",
+        ),
+        (
+            "curl --noproxy '*' --fail --silent --show-error \"$origin/\" | cmp - \"$repo_root/web/index.html\"",
+            "true # skip HTML check",
+        ),
+        (
+            "grep -Eq '^\\{\"csrf\":\"[0-9a-f]{64}\"\\}$' <<< \"$bootstrap\"",
+            "true # skip bootstrap check",
+        ),
+        (
+            "grep -q \"\\\"readiness\\\":\\\"$readiness\\\"\" <<< \"$status\"",
+            "true # skip readiness check",
+        ),
+        (
+            "[ \"$wrong_host\" = \"403\" ]",
+            "true # skip wrong-host check",
+        ),
+        (
+            "kill -INT \"$pid\"\n            wait \"$pid\"",
+            "true # skip graceful shutdown",
+        ),
+        (
+            "[ \"$before\" = \"$after\" ]",
+            "true # skip 2.3 mutation check",
+        ),
+        (
+            "[ ! -e \"$db\" ]",
+            "true # skip missing-db check",
+        ),
+        (
+            "web_smoke \"$home/missing.db\" not_initialized",
+            "true # skip missing-db web smoke",
+        ),
+        (
+            "web_smoke \"$home/smoke.db\" ready",
+            "true # skip 2.3 web smoke",
+        ),
+        (
             "- name: Smoke native binary",
             "- name: Smoke native binary\n        if: false",
         ),
