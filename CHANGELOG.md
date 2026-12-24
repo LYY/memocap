@@ -1,5 +1,24 @@
 # Changelog
 
+## memocap 0.10.0 (Unreleased)
+
+- The native binary serves the local Workbench with `memocap web`. Its embedded
+  browser application exposes read-only Memories, Search, Activity, and
+  Analytics pages. Activity cleanup uses an explicit preview and confirmation
+  transaction that removes only the selected activity rows.
+- The loopback-only service enforces browser request protections and reports
+  missing, incompatible, unreadable, or corrupt databases without creating or
+  migrating them. No Node.js, package manager, agent host, login, or pairing is
+  required at runtime.
+- One optional `memocap` Agent Skill documents explicit saves and independent
+  readback through the native CLI. It is copied manually from the matching
+  release tag and is not an automatic capture or managed installation
+  component.
+- Native Linux x86_64 and macOS arm64 builds now smoke-test the Workbench from
+  an isolated home and unrelated working directory, including embedded assets,
+  API readiness, request protections, graceful shutdown, and read-only database
+  handling. Schema `2.3` and receipt format `1` are unchanged.
+
 ## @lyy-gh/memocap 0.7.1 (Unreleased)
 
 - Automatic capture now uses the agent's permission rules when OpenCode omits

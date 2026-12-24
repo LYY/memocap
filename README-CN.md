@@ -10,13 +10,13 @@ memocap 是独立原生可执行文件，不依赖 Node.js、npm、插件或 Ope
 
 ## 安装
 
-选择已发布的 [GitHub Release](https://github.com/LYY/memocap/releases) 及对应平台的原生资产。采用新命名契约的未来发布使用 `memocap-linux-x86_64` 与 `memocap-macos-arm64`，各自附带同名派生的 `.sha256` 清单。已发布的 v0.9.1 和 v0.9.2 仍使用原始资产名 `memocap-x86_64-unknown-linux-gnu` 与 `memocap-aarch64-apple-darwin`。
+选择已发布的 [GitHub Release](https://github.com/LYY/memocap/releases) 及对应平台的原生资产。采用新命名契约的原生发布使用 `memocap-linux-x86_64` 与 `memocap-macos-arm64`，各自附带同名派生的 `.sha256` 清单。已发布的 v0.9.1 和 v0.9.2 仍使用原始资产名 `memocap-x86_64-unknown-linux-gnu` 与 `memocap-aarch64-apple-darwin`。
 
-以下以安装 v0.9.2 为例。安装后续版本时，将 `version` 和 `asset` 同时替换为选定的发布版本及实际资产名。
+以下以安装 v0.10.0 为例。安装其他版本时，将 `version` 和 `asset` 同时替换为选定的发布版本及实际资产名。
 
 ```sh
-version=0.9.2
-asset=memocap-x86_64-unknown-linux-gnu   # macOS arm64 使用 memocap-aarch64-apple-darwin
+version=0.10.0
+asset=memocap-linux-x86_64   # macOS arm64 使用 memocap-macos-arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # Linux 上若没有 shasum，使用 sha256sum --check。
 curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
@@ -26,7 +26,21 @@ curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
   memocap --version
 ```
 
-要求 macOS arm64 或 Linux x86_64。下载的二进制就是完整 CLI，不需要插件、skill、launcher、安装器脚本或包管理器步骤。数据位置、升级、备份与恢复见[安装指南](docs/INSTALL.md)，发布验证见[发布信任契约](docs/RELEASE-TRUST.md)。
+要求 macOS arm64 或 Linux x86_64。下载的二进制就是完整 CLI，不需要插件、Skill、launcher、安装器脚本或包管理器。数据位置、升级、备份与恢复见[安装指南](docs/INSTALL.md)，发布验证见[发布信任契约](docs/RELEASE-TRUST.md)。
+
+## 本地 Workbench（v0.10）
+
+```sh
+memocap web
+```
+
+在浏览器打开终端打印的 `http://127.0.0.1:<端口>`。页面资源内置于原生二进制，无需 Node.js、Agent 宿主、登录或配对。Memories、Search、Activity、Analytics 四个页面用于检查当前库。浏览和搜索保持只读；Activity 提供独立的时间范围清理预览和确认操作，永久删除选定活动记录，但不会删除记忆。未记录的历史字段和诊断信息显示为未知；当前不提供记忆编辑器。
+
+这是单用户本地回环服务，不是具有身份认证的网络服务。使用者必须信任能够访问本机的用户和进程；不要通过代理或隧道暴露端口。使用完毕后按 Ctrl-C 停止服务。详见[安装指南](docs/INSTALL.md#local-workbench-v010)。
+
+## 可选 Agent Skill（v0.10）
+
+对于支持 Skill 的 Agent 宿主，将与已安装二进制版本相同的源码 tag 中的 `skills/memocap/SKILL.md` 手动复制到该宿主认可的 Skill 目录。Skill 指导显式保存、独立读回及按别名继续工作，仍通过原生 CLI 执行；它不是自动记忆采集或托管安装组件。卸载时删除手动复制的 `SKILL.md`，不会删除记忆数据或宿主配置。详见[复制与卸载说明](docs/INSTALL.md#optional-agent-skill-v010)。
 
 ## 命令矩阵
 
@@ -55,6 +69,7 @@ memocap status [--read-only]
 memocap activity list [--writes] [--limit <LIMIT>] [--offset <OFFSET>] [--repository <ID>] [--session <ID>] [--operation <ID>]
 memocap activity show <OPERATION_ID>
 memocap activity prepare
+memocap web
 ```
 
 `scope domain create` 注册可复用的 domain ID。`attach` 把该已注册 domain 绑定到当前仓库，`--before` 改变其栈位置。`detach` 只移除当前仓库绑定。`list` 显示当前挂载；`list --all` 显示注册表。`delete` 删除未使用的注册项。

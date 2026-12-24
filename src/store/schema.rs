@@ -42,16 +42,27 @@ pub fn version(connection: &Connection) -> Result<SchemaVersion> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct UnsupportedVersion(pub SchemaVersion);
+
+impl std::fmt::Display for UnsupportedVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "database schema version {}.{} is not supported",
+            self.0.major, self.0.minor
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedVersion {}
+
 pub fn validate(connection: &Connection) -> Result<SchemaVersion> {
     let version = version(connection)?;
     match version {
         SchemaVersion { major: 2, minor: 2 } => upgrade::validate(connection)?,
         SchemaVersion { major: 2, minor: 3 } => validation::current(connection)?,
-        _ => bail!(
-            "database schema version {}.{} is not supported",
-            version.major,
-            version.minor
-        ),
+        _ => return Err(UnsupportedVersion(version).into()),
     }
     Ok(version)
 }
@@ -78,6 +89,52 @@ pub(crate) fn open(path: &Path, timeout: Duration) -> Result<(Connection, super:
     let lifecycle = prepare(&mut connection)?;
     connection.execute_batch("PRAGMA journal_mode=WAL;")?;
     Ok((connection, lifecycle))
+}
+
+/// Open an existing 2.3 database for a narrowly scoped maintenance operation.
+/// This deliberately never creates directories, initializes schema, or runs a migration.
+pub(crate) fn open_existing_writable(path: &Path, timeout: Duration) -> Result<Connection> {
+    if path.file_name().is_none() {
+        anyhow::bail!("database path needs a filename");
+    }
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    connection.busy_timeout(timeout)?;
+    connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+    Ok(connection)
+}
+
+pub(crate) fn validate_existing_transaction(connection: &Connection) -> Result<()> {
+    let version = validate(connection)?;
+    ensure!(
+        version == (SchemaVersion { major: 2, minor: 3 }),
+        "unsupported schema for maintenance"
+    );
+    for object in structure::objects(connection)? {
+        if matches!(
+            (object.kind.as_str(), object.name.as_str()),
+            ("table", "activity_events") | ("index", "activity_retention")
+        ) {
+            continue;
+        }
+        let dependency = lex::tokens(&object.sql)?.iter().any(|token| match token {
+            lex::Token::Word(name) | lex::Token::String(name) => {
+                name.eq_ignore_ascii_case("activity_events")
+            }
+            lex::Token::Symbol(_) => false,
+        });
+        ensure!(
+            !object.table.eq_ignore_ascii_case("activity_events") && !dependency,
+            "unsupported activity dependency"
+        );
+    }
+    let inward:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) f WHERE s.type='table' AND f.[table]='activity_events' COLLATE NOCASE)",[],|r|r.get(0))?;
+    ensure!(!inward, "unsupported activity foreign key");
+    Ok(())
 }
 
 fn prepare(connection: &mut Connection) -> Result<super::SchemaLifecycle> {

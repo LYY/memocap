@@ -15,3 +15,5 @@ pub mod receipt;
 pub mod repository;
 pub mod scope;
 pub mod store;
+pub mod web;
+pub mod workbench_read;

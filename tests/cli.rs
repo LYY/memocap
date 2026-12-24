@@ -44,6 +44,7 @@ impl CliFixture {
             .current_dir(cwd)
             .env("MEMOCAP_DATA_DIR", data_dir)
             .env("MEMOCAP_HOME", &self.home)
+            .env_remove("MEMOCAP_DB")
             .env_remove("MEMOCAP_ADDR")
             .env_remove("MEMOCAP_URL")
             .env_remove("MEMOCAP_ADDRESS")

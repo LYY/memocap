@@ -5,7 +5,7 @@ use crate::{
     receipt::{Applicability, MemoryResult, Receipt, Status},
     store,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::Connection;
 
 pub(super) fn execute(
@@ -48,25 +48,7 @@ pub(super) fn execute(
     };
     let mut returned = store::recall_discovery(connection, discovery, options)?;
     receipt.matched_ids = returned.iter().map(|entry| entry.memory.id).collect();
-    i64::try_from(options.limit).context("memory limit exceeds SQLite range")?;
-    returned.truncate(options.limit);
-    if let Some(mut remaining) = options.max_chars {
-        // Preserve the relevance-ordered prefix of complete authoritative bodies.
-        // Stop at the first body that cannot fit, even when it is the first result.
-        let keep = returned
-            .iter()
-            .take_while(
-                |entry| match remaining.checked_sub(entry.memory.content.chars().count()) {
-                    Some(rest) => {
-                        remaining = rest;
-                        true
-                    }
-                    None => false,
-                },
-            )
-            .count();
-        returned.truncate(keep);
-    }
+    store::budget_targeted_memories_strict(&mut returned, options.limit, options.max_chars)?;
     receipt.truncated = returned.len() < receipt.matched_ids.len();
     receipt.results = returned
         .into_iter()

@@ -4,7 +4,6 @@ use std::fmt;
 pub enum ActivityError {
     Busy,
     Corrupt(String),
-    UnknownSchema,
     UnsupportedVersion { major: i64, minor: i64 },
     InvalidInput(String),
     Conflict,
@@ -18,10 +17,6 @@ impl fmt::Display for ActivityError {
         match self {
             Self::Busy => write!(formatter, "activity database is busy or locked"),
             Self::Corrupt(reason) => write!(formatter, "corrupt activity database: {reason}"),
-            Self::UnknownSchema => write!(
-                formatter,
-                "unrecognized activity schema; database was not reset"
-            ),
             Self::UnsupportedVersion { major, minor } => {
                 write!(formatter, "unsupported activity schema {major}.{minor}")
             }
@@ -45,7 +40,6 @@ impl std::error::Error for ActivityError {
             Self::Serialization(error) => Some(error),
             Self::Busy
             | Self::Corrupt(_)
-            | Self::UnknownSchema
             | Self::UnsupportedVersion { .. }
             | Self::InvalidInput(_)
             | Self::Conflict => None,

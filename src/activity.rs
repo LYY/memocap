@@ -5,6 +5,7 @@ mod references;
 mod schema;
 mod serde_ids;
 mod validation;
+pub mod workbench;
 
 pub use capture::{CaptureReviewActivity, CaptureReviewStatus};
 pub use error::ActivityError;
@@ -20,6 +21,7 @@ pub type Result<T> = std::result::Result<T, ActivityError>;
 pub struct ActivityStore {
     connection: Connection,
     path: PathBuf,
+    identity: workbench::FileIdentity,
 }
 
 pub fn record_after_commit(core_path: &Path, event: &ActivityEvent) -> ActivityStatus {
@@ -35,19 +37,32 @@ pub fn record_after_commit(core_path: &Path, event: &ActivityEvent) -> ActivityS
 impl ActivityStore {
     pub fn open_readonly(core_path: &Path) -> Result<Self> {
         let path = core_path.to_path_buf();
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let filename = path
-            .file_name()
-            .ok_or_else(|| ActivityError::InvalidInput("activity path needs a filename".into()))?;
-        let resolved = parent.canonicalize()?.join(filename);
-        let connection = schema::open_readonly(&resolved)?;
-        Ok(Self { connection, path })
+        if path.file_name().is_none() {
+            return Err(ActivityError::InvalidInput(
+                "activity path needs a filename".into(),
+            ));
+        }
+        let identity = workbench::FileIdentity::at(&path)?;
+        let connection = schema::open_readonly(&path)?;
+        if identity != workbench::FileIdentity::at(&path)? {
+            return Err(ActivityError::Conflict);
+        }
+        Ok(Self {
+            connection,
+            path,
+            identity,
+        })
     }
 
     pub fn open(core_path: &Path) -> Result<Self> {
         let path = core_path.to_path_buf();
         let connection = schema::open(&path)?;
-        Ok(Self { connection, path })
+        let identity = workbench::FileIdentity::at(&path)?;
+        Ok(Self {
+            connection,
+            path,
+            identity,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -124,7 +139,11 @@ impl ActivityStore {
                 ))
             },
         )?;
-        rows.map(|row| decode(row?)).collect()
+        rows.map(|row| {
+            let (id, at, json) = row?;
+            decode(id, &at, &json)
+        })
+        .collect()
     }
 
     pub fn show(&self, operation_id: &crate::scope::OperationId) -> Result<Vec<StoredActivity>> {
@@ -140,17 +159,35 @@ impl ActivityStore {
                     row.get::<_, String>(2)?,
                 ))
             })?;
-        rows.map(|row| decode(row?)).collect()
+        rows.map(|row| {
+            let (id, at, json) = row?;
+            decode(id, &at, &json)
+        })
+        .collect()
+    }
+
+    pub(super) fn release_read_snapshot(&self) -> Result<()> {
+        if !self.connection.is_autocommit() {
+            self.connection.execute_batch("ROLLBACK")?;
+        }
+        Ok(())
     }
 }
 
-fn decode((event_id, recorded_at, encoded): (i64, String, String)) -> Result<StoredActivity> {
-    let event: ActivityEvent = serde_json::from_str(&encoded)
-        .map_err(|error| ActivityError::Corrupt(error.to_string()))?;
-    validation::event(&event).map_err(|error| ActivityError::Corrupt(error.to_string()))?;
+pub(crate) fn decode(event_id: i64, recorded_at: &str, encoded: &str) -> Result<StoredActivity> {
+    let event: ActivityEvent = serde_json::from_str(encoded)
+        .map_err(|_| ActivityError::Corrupt("invalid activity metadata".into()))?;
+    validation::event(&event)
+        .map_err(|_| ActivityError::Corrupt("invalid activity metadata".into()))?;
     Ok(StoredActivity {
         event_id,
-        recorded_at,
+        recorded_at: recorded_at.into(),
         event,
     })
+}
+
+pub(crate) fn decode_redacted(id: i64, at: &str, json: &str) -> Result<StoredActivity> {
+    let mut stored = decode(id, at, json)?;
+    crate::credentials::redact_event(&mut stored.event);
+    Ok(stored)
 }

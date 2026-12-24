@@ -13,7 +13,7 @@ they do not claim publication, a local update, or runtime verification.
 - No Node.js, npm, opencode host, background service, or network service is
   required.
 
-Future releases using the new naming contract publish exactly two native
+Native releases using this naming contract publish exactly two native
 binaries, each with a `.sha256` manifest:
 
 - Linux x86_64: `memocap-linux-x86_64`
@@ -30,13 +30,13 @@ Windows is not a supported target.
 Choose the asset for your platform, download it with its checksum manifest,
 verify it, install it on `PATH`, and check the version:
 
-The example uses the published v0.9.2 release. For a later release, select its
+The example uses the v0.10.0 release. For another release, select its
 published version and actual asset name together from the
 [GitHub Releases page](https://github.com/LYY/memocap/releases).
 
 ```sh
-version=0.9.2
-asset=memocap-x86_64-unknown-linux-gnu   # memocap-aarch64-apple-darwin on macOS arm64
+version=0.10.0
+asset=memocap-linux-x86_64   # memocap-macos-arm64 on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
 curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
@@ -52,6 +52,53 @@ the release trust contract is described in [RELEASE-TRUST.md](RELEASE-TRUST.md).
 If an older shim or package-manager launcher named `memocap` exists earlier on
 `PATH`, remove or rename it manually so `command -v memocap` and
 `memocap --version` resolve to the native binary.
+
+## Local Workbench (v0.10)
+
+Run `memocap web` from the same environment that selects your desired local
+database (see [data locations](#data-locations)). Open the URL printed by the
+command, which has the form `http://127.0.0.1:<port>`. The server chooses an
+available port and serves its embedded HTML, CSS and JavaScript. No project
+checkout, Node.js, agent host, login, or pairing is needed. Reload the page
+while the server is running or stop the server with Ctrl-C.
+
+The Workbench lets you inspect the library through Memories, Search, Activity
+and Analytics. Browsing and search do not create or migrate a database or
+record activity. Missing, incompatible, unreadable and corrupt databases are
+reported rather than silently repaired. For activity cleanup, review the exact
+time range and preview before confirming permanent deletion of those activity
+rows; the memory data, operation ledger and backups are not cleanup targets.
+Historical fields and diagnostic signals that were not observed remain unknown.
+The Workbench has no memory editor.
+
+The service listens only on IPv4 loopback (`127.0.0.1`). It has no user login
+or per-user authorization boundary: trust local users and processes with access
+to this machine. Browser request protections are not a substitute for that
+trust. Do not expose the service through reverse proxies, port forwarding or
+tunnels, and stop it when no longer needed.
+
+## Optional agent Skill (v0.10)
+
+The binary works without any Skill. If your agent host supports manually
+installed Skills, use the source file matching the binary's release tag:
+
+1. Run `memocap --version` and identify its exact published tag (for example,
+   `v0.10.0`).
+2. Open the [repository tags](https://github.com/LYY/memocap/tags), select
+   that tag, and retrieve `skills/memocap/SKILL.md` from it, not from the
+   moving default branch. Review the file before installing it.
+3. In the host's documented user or project Skill location, create a
+   `memocap` directory and copy the matching `SKILL.md` into it. Check that
+   the host discovers that copy, without a second same-named Skill. Ensure
+   the native `memocap` executable is on the host's `PATH`.
+4. To remove the optional Skill, remove just that manually copied file (and
+   its directory if empty) using your host's normal procedure. Do not remove
+   the executable, memory database, backups or other host configuration.
+
+The Skill guides explicit saves and updates with independent readback, plus
+alias-based recall and exact placement reads. It does not provide background
+capture or automatic host configuration. When updating the binary, use the
+matching tagged Skill again if you continue to use it.
 
 ## Data locations
 

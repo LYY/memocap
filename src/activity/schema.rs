@@ -10,9 +10,8 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
 }
 
 pub(super) fn open_readonly(path: &Path) -> Result<Connection> {
-    let connection =
-        crate::store::open_strict_readonly(path, Wait::from_millis(100)).map_err(core_error)?;
-    let version = crate::store::schema::version(&connection).map_err(core_error)?;
+    let (connection, version) =
+        crate::store::strict_snapshot(path, Wait::from_millis(100)).map_err(core_error)?;
     if version.needs_upgrade() {
         return Err(ActivityError::UnsupportedVersion {
             major: version.major,
@@ -22,10 +21,19 @@ pub(super) fn open_readonly(path: &Path) -> Result<Connection> {
     Ok(connection)
 }
 
-fn core_error(error: anyhow::Error) -> ActivityError {
-    match error.downcast::<rusqlite::Error>() {
+pub(super) fn core_error(error: anyhow::Error) -> ActivityError {
+    if let Some(crate::store::schema::UnsupportedVersion(version)) = error.downcast_ref() {
+        return ActivityError::UnsupportedVersion {
+            major: version.major,
+            minor: version.minor,
+        };
+    }
+    match error.downcast::<std::io::Error>() {
         Ok(error) => error.into(),
-        Err(error) => ActivityError::InvalidInput(error.to_string()),
+        Err(error) => match error.downcast::<rusqlite::Error>() {
+            Ok(error) => error.into(),
+            Err(error) => ActivityError::Corrupt(error.to_string()),
+        },
     }
 }
 

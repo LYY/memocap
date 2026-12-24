@@ -174,6 +174,39 @@ fn final_budget_counts_shared_records_once_and_retains_later_applicability() {
 }
 
 #[test]
+fn public_targeted_recall_keeps_base_first_oversized_budget_behavior() {
+    let directory = tempfile::tempdir().unwrap();
+    let connection = store::open(&directory.path().join("memory.db")).unwrap();
+    let repository = repository('a');
+    let placement = PlacementId::Repository(repository.clone());
+    let first = save(&connection, &placement, ("fruit oversized", ""));
+    save(&connection, &PlacementId::Universal, ("fruit", ""));
+    let target = RecallTarget {
+        repository: repository.clone(),
+        sources: store::visible_sources(&connection, &repository).unwrap(),
+    };
+
+    let recalled = store::recall_targets(
+        &connection,
+        &[target],
+        RecallOptions {
+            limit: 2,
+            max_chars: Some(5),
+            ..options()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        recalled
+            .iter()
+            .map(|entry| entry.memory.id)
+            .collect::<Vec<_>>(),
+        vec![first]
+    );
+}
+
+#[test]
 fn quoted_fts_terms_cannot_turn_user_text_into_boolean_operators() {
     let directory = tempfile::tempdir().unwrap();
     let connection = store::open(&directory.path().join("memory.db")).unwrap();

@@ -9,7 +9,7 @@ release chain.
 
 ## Published assets
 
-Future releases using this naming contract build from the exact tagged source
+Native releases using this naming contract build from the exact tagged source
 commit and publish exactly four assets:
 
 - `memocap-linux-x86_64`
@@ -41,12 +41,12 @@ complete asset set after publication.
 Download the binary and its `.sha256` manifest from the same GitHub Release,
 then verify the checksum before running the binary:
 
-This example uses published v0.9.2. For a later release, select `version` and
+This example uses v0.10.0. For another release, select `version` and
 `asset` together from its published asset list.
 
 ```sh
-version=0.9.2
-asset=memocap-x86_64-unknown-linux-gnu   # memocap-aarch64-apple-darwin on macOS arm64
+version=0.10.0
+asset=memocap-linux-x86_64   # memocap-macos-arm64 on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
 curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&

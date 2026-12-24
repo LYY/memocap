@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>memocap · Local Workbench</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <a class="skip button" href="#workspace">Skip to content</a>
+  <aside class="rail">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">m</span><div><strong>memocap</strong><span>LOCAL WORKBENCH</span></div></div>
+    <nav aria-label="Workbench sections">
+      <a href="#memories" data-view="memories" aria-current="page"><span aria-hidden="true">01</span> Memories</a>
+      <a href="#search" data-view="search"><span aria-hidden="true">02</span> Search</a>
+      <a href="#activity" data-view="activity"><span aria-hidden="true">03</span> Activity</a>
+      <a href="#analytics" data-view="analytics"><span aria-hidden="true">04</span> Analytics</a>
+    </nav>
+    <p class="rail-footer">On this device<br><small>No cloud connection</small></p>
+  </aside>
+  <main id="workspace" tabindex="-1">
+    <div class="topline row spread">
+      <p id="library" class="mono small">Local library</p>
+      <p id="connection" class="badge" role="status">Checking local service…</p>
+    </div>
+    <header class="view-heading">
+      <p id="view-label" class="eyebrow">01 / Library</p>
+      <h1 id="view-title" tabindex="-1">Memories</h1>
+      <p id="view-description" class="muted">Browse the original records in your local library.</p>
+    </header>
+    <div id="view" class="stack"><p role="status">Connecting to the local library…</p></div>
+    <noscript>Enable JavaScript to use the local Workbench.</noscript>
+  </main>
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
