@@ -42,11 +42,40 @@ curl --fail --location --silent --show-error -o "$asset" "${base}/${asset}" &&
 ```
 
 Requires macOS arm64 or Linux x86_64. A downloaded binary is the complete CLI;
-there is no plugin, skill, launcher, installer script, or package manager step
-to run. See [the installation guide](docs/INSTALL.md)
+no plugin, skill, launcher, installer script, or package manager is required.
+See [the installation guide](docs/INSTALL.md)
 for data locations, upgrades, backups, and recovery, and
 [the release trust contract](docs/RELEASE-TRUST.md) for release
 verification.
+
+## Local Workbench (v0.10)
+
+```sh
+memocap web
+```
+
+Open the printed `http://127.0.0.1:<port>` URL in your browser. The native
+binary serves all page assets; no Node.js, host, login, or pairing is needed.
+Use Memories, Search, Activity, and Analytics to inspect the selected library.
+Browsing and searching are read-only; Activity has a separate preview and
+confirmation flow for permanently clearing retained activity in a time range.
+It does not delete memories. Historical fields and diagnostics that were not
+recorded are shown as unknown. The Workbench does not yet edit memories.
+
+This is a single-user loopback service, not an authenticated network service:
+trust local users and processes with access to the machine. Do not expose the
+port via a proxy or tunnel. Stop the server with Ctrl-C when finished. See
+[the installation guide](docs/INSTALL.md#local-workbench-v010) for details.
+
+## Optional agent Skill (v0.10)
+
+For a supported agent host, manually copy `skills/memocap/SKILL.md` from the
+source tag matching your installed binary into a Skill directory recognized by
+that host. It guides explicit saves, independent readback, and alias-based
+continuation through the native CLI. It is optional, not an automatic capture
+service or a managed installation. Delete the manually copied `SKILL.md` to
+uninstall it; no memory data or host configuration is removed. See
+[copy and removal instructions](docs/INSTALL.md#optional-agent-skill-v010).
 
 ## Command matrix
 
@@ -82,6 +111,7 @@ memocap status [--read-only]
 memocap activity list [--writes] [--limit <LIMIT>] [--offset <OFFSET>] [--repository <ID>] [--session <ID>] [--operation <ID>]
 memocap activity show <OPERATION_ID>
 memocap activity prepare
+memocap web
 ```
 
 `scope domain create` registers a reusable domain ID. `attach` binds that
