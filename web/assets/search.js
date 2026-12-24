@@ -33,6 +33,7 @@ export function search(context) {
   return { select: detail.select, dispose: slots.close };
 
   function run() {
+    slots.cancel('search');
     delete state.response;
     if (!state.query.trim() || new TextEncoder().encode(state.query).length > 4096) {
       results.replaceChildren(problem(new WorkbenchError('invalid_request')));

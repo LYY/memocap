@@ -10,6 +10,11 @@ const metrics = [['recall_success', 'Recall success'], ['recall_empty', 'Empty r
   ['write_failed', 'Failed writes'], ['write_rejected', 'Rejected writes'], ['write_outcome_unknown', 'Unknown write outcome']];
 const percent = n => n == null ? '—' : new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1 }).format(n);
 const latencyNames = [['recall', 'Recall latency'], ['write', 'Write latency']];
+const observedTime = ms => {
+  if (ms == null) return 'Unknown';
+  const iso = new Date(ms).toISOString();
+  return node('time', { datetime: iso, class: 'mono small' }, iso.replace('T', ' ').replace('Z', ' UTC'));
+};
 
 export function analytics(context) {
   const { root, state, go } = context;
@@ -120,13 +125,17 @@ export function analytics(context) {
       const statuses = Object.entries(data.per_phase[key] ?? {}).sort(([a], [b]) => a.localeCompare(b));
       return statuses.length ? statuses.map(([status, n]) => [name, label(status), n]) : [[name, 'No observed rows', 0]];
     });
+    const coverage = table('Observed coverage by category', ['Category', 'Phase rows', 'Earliest (UTC)', 'Latest (UTC)'],
+      [['Reads', read], ['Writes', write]].map(([name, category]) =>
+        [name, category.count, observedTime(category.min_ms), observedTime(category.max_ms)]));
     return node('div', { class: 'stack' },
-      node('div', { class: 'stats' }, stat('Visible operations', read.count + write.count), stat('Read-category events', read.count), stat('Write-category events', write.count)),
+      node('div', { class: 'stats' }, stat('Visible phase rows', read.count + write.count), stat('Read-category events', read.count), stat('Write-category events', write.count)),
       node('section', { class: 'surface panel stack' }, node('h2', { tabindex: '-1' }, 'Outcomes'),
         p('Coverage is known samples divided by eligible samples. A dash means the rate is unavailable, not 0%.', 'small muted'),
         read.count + write.count === 0 ? empty('No activity in this window', 'Change the UTC range or run a local operation.') : null,
         chart, fractions),
       node('section', { class: 'surface panel stack' }, latencies, table('Recorded phases', ['Phase', 'Status', 'Count'], phaseRows),
+        coverage, p('Earliest and latest visible rows; gaps between them may be unobserved.', 'small muted'),
         node('p', { class: 'small muted' }, 'As of ', time(data.snapshot.as_of), `. ${data.coverage.notes.map(label).join(' · ')}`)));
   }
 }

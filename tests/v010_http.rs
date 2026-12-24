@@ -1,3 +1,4 @@
+use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -22,12 +23,19 @@ impl WebProcess {
     }
 
     fn start_with_db(db: Option<&Path>) -> Self {
+        Self::start_in(db, None)
+    }
+
+    fn start_in(db: Option<&Path>, cwd: Option<&Path>) -> Self {
         let home = tempfile::tempdir().expect("isolated HOME");
         let tmp = tempfile::tempdir().expect("isolated TMPDIR");
         let mut command = Command::new(env!("CARGO_BIN_EXE_memocap"));
         command
             .arg("web")
+            .current_dir(cwd.unwrap_or(tmp.path()))
             .env("HOME", home.path())
+            .env_remove("MEMOCAP_HOME")
+            .env_remove("MEMOCAP_DATA_DIR")
             .env("TMPDIR", tmp.path())
             .env_remove("MEMOCAP_ADDR")
             .env_remove("MEMOCAP_URL")
@@ -166,6 +174,205 @@ fn logical_database_snapshot(path: &Path) -> String {
     serde_json::to_string(&snapshot).expect("serialize database snapshot")
 }
 
+const TEST_OPERATION: &str = "abcdefab-1234-1234-1234-123456789abc";
+const TEST_PAGE: &str = "a3b9b6b6-9e52-4aca-9c7d-456789abcdef";
+const CLEANUP_FROM: &str = "2000-01-01T00:00:00Z";
+const CLEANUP_TO: &str = "2999-01-01T00:00:00Z";
+
+fn cleanup_window() -> Value {
+    json!({"page_id": TEST_PAGE, "from": CLEANUP_FROM, "to": CLEANUP_TO})
+}
+
+fn response_json(response: &str, status: u16) -> Value {
+    assert!(
+        response.starts_with(&format!("HTTP/1.1 {status} ")),
+        "{response}"
+    );
+    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+fn assert_api_error(response: &str, status: u16, code: &str) {
+    let value = response_json(response, status);
+    assert_eq!(value["code"], code, "{response}");
+    assert!(value["operation_id"]
+        .as_str()
+        .is_some_and(|id| id.len() == 32));
+    assert_eq!(value.as_object().unwrap().len(), 2, "{response}");
+}
+
+#[test]
+fn activity_routes_distinguish_database_readiness() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, code) in [
+        ("future", "future_schema"),
+        ("missing/db", "not_initialized"),
+        ("denied/nested/db", "unavailable"),
+        ("upgrade", "upgrade_needed"),
+        ("invalid-structure", "corrupt"),
+        ("corrupt-file", "corrupt"),
+        ("unreadable", "unavailable"),
+    ] {
+        let db = directory.path().join(name);
+        match name {
+            "missing/db" => {}
+            "denied/nested/db" => {
+                fs::create_dir_all(db.parent().unwrap()).unwrap();
+                memocap::store::open(&db).unwrap();
+                fs::set_permissions(
+                    directory.path().join("denied"),
+                    fs::Permissions::from_mode(0o000),
+                )
+                .unwrap();
+            }
+            "upgrade" => rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch(include_str!("fixtures/schema-2.2.sql"))
+                .unwrap(),
+            "corrupt-file" => fs::write(&db, b"not a sqlite database").unwrap(),
+            _ => {
+                let connection = memocap::store::open(&db).unwrap();
+                match name {
+                    "future" => connection
+                        .execute_batch("UPDATE schema_metadata SET minor=4")
+                        .unwrap(),
+                    "invalid-structure" => connection
+                        .execute_batch("DROP INDEX activity_retention")
+                        .unwrap(),
+                    "unreadable" => {
+                        fs::set_permissions(&db, fs::Permissions::from_mode(0o000)).unwrap()
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let process = WebProcess::start_with_db(Some(&db));
+        for path in [
+            "/api/activity",
+            "/api/analytics",
+            &format!("/api/activity/{TEST_OPERATION}?phase=write"),
+        ] {
+            assert_api_error(&process.get(path), 503, code);
+        }
+        let bootstrap = response_json(&process.get("/api/bootstrap"), 200);
+        let csrf = bootstrap["csrf"].as_str().unwrap();
+        for action in ["preview", "confirm"] {
+            let mut body = cleanup_window();
+            if action == "confirm" {
+                body["preview_id"] = json!("0".repeat(64));
+                body["confirmation"] = json!(true);
+            }
+            let response = process.post(
+                &format!("/api/activity/cleanup/{action}"),
+                &body.to_string(),
+                csrf,
+            );
+            assert_api_error(&response, 503, code);
+        }
+        if name == "missing/db" {
+            assert!(!db.parent().unwrap().exists());
+        } else if name == "denied/nested/db" {
+            fs::set_permissions(
+                directory.path().join("denied"),
+                fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn activity_routes_reject_malformed_filters_but_allow_valid_empty_selections() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("fixture.db");
+    drop(memocap::store::open(&db).unwrap());
+    let process = WebProcess::start_with_db(Some(&db));
+    for route in [
+        "/api/activity?",
+        "/api/analytics?",
+        &format!("/api/activity/{TEST_OPERATION}?phase=write&"),
+    ] {
+        for filter in [
+            "status=successful",
+            "repository=universal",
+            "operation_id=not-a-uuid",
+            "offset=18446744073709551615",
+            "limit=0",
+            "limit=101",
+        ] {
+            assert_api_error(
+                &process.get(&format!("{route}{filter}")),
+                400,
+                "invalid_request",
+            );
+        }
+    }
+    for route in [
+        "/api/activity",
+        "/api/analytics",
+        &format!("/api/activity/{TEST_OPERATION}"),
+    ] {
+        assert_api_error(
+            &process.get(&format!("{route}?phase=Write")),
+            400,
+            "invalid_request",
+        );
+    }
+    assert_api_error(
+        &process.get(&format!(
+            "/api/activity/{}?phase=write",
+            TEST_OPERATION.to_uppercase()
+        )),
+        400,
+        "invalid_request",
+    );
+    let query = format!(
+        "phase=write&status=unknown&operation_id={TEST_OPERATION}&repository=repository:{}",
+        "a".repeat(64)
+    );
+    assert_eq!(
+        response_json(
+            &process.get(&format!(
+                "/api/activity?{query}&limit=100&offset={}",
+                i64::MAX
+            )),
+            200
+        )["items"],
+        json!([])
+    );
+    assert_eq!(
+        response_json(
+            &process.get(&format!("/api/activity/{TEST_OPERATION}?{query}")),
+            200
+        ),
+        json!([])
+    );
+    assert_eq!(
+        response_json(&process.get(&format!("/api/analytics?{query}")), 200)["coverage"]
+            ["visible_rows"],
+        0
+    );
+}
+
+#[test]
+fn single_component_database_path_is_ready_in_all_views() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = Path::new("relative.db");
+    drop(memocap::store::open(&directory.path().join(path)).unwrap());
+    let process = WebProcess::start_in(Some(path), Some(directory.path()));
+    assert_eq!(
+        response_json(&process.get("/api/status"), 200)["readiness"],
+        "ready"
+    );
+    assert_eq!(
+        response_json(&process.get("/api/activity"), 200)["items"],
+        json!([])
+    );
+    assert_eq!(
+        response_json(&process.get("/api/analytics"), 200)["coverage"]["visible_rows"],
+        0
+    );
+}
+
 #[test]
 fn web_prints_loopback_url_before_serving() {
     let mut process = WebProcess::start();
@@ -261,6 +468,59 @@ fn missing_database_reports_readiness_without_creating_the_path() {
         !database.exists(),
         "readiness must not initialize the database"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn web_pins_the_database_parent_before_a_symlink_retarget() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let first = directory.path().join("first");
+    let second = directory.path().join("second");
+    fs::create_dir(&first).expect("first directory");
+    fs::create_dir(&second).expect("second directory");
+    let seed = |path: &Path, content: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+            .args(["remember", content, "--universal", "--json"])
+            .env("MEMOCAP_DB", path)
+            .env("HOME", directory.path())
+            .env("TMPDIR", directory.path())
+            .env_remove("MEMOCAP_ADDR")
+            .env_remove("MEMOCAP_URL")
+            .env_remove("MEMOCAP_ADDRESS")
+            .output()
+            .expect("seed database");
+        assert!(output.status.success(), "{output:?}");
+    };
+    seed(&first.join("fixture.db"), "pinned first database");
+    seed(&second.join("fixture.db"), "retargeted second database");
+
+    let link = directory.path().join("current");
+    symlink(&first, &link).expect("database parent symlink");
+    let configured = link.join("fixture.db");
+    let process = WebProcess::start_with_db(Some(&configured));
+
+    let initial = process.get("/api/memories?placement=universal&limit=20&offset=0");
+    assert!(initial.starts_with("HTTP/1.1 200"), "{initial}");
+    let initial: serde_json::Value =
+        serde_json::from_str(initial.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(initial.to_string().contains("pinned first database"));
+    assert!(!initial.to_string().contains("retargeted second database"));
+
+    fs::remove_file(&link).expect("remove database parent symlink");
+    symlink(&second, &link).expect("retarget database parent symlink");
+    let after_retarget = process.get("/api/memories?placement=universal&limit=20&offset=0");
+    assert!(
+        after_retarget.starts_with("HTTP/1.1 200"),
+        "{after_retarget}"
+    );
+    let after_retarget: serde_json::Value =
+        serde_json::from_str(after_retarget.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(after_retarget.to_string().contains("pinned first database"));
+    assert!(!after_retarget
+        .to_string()
+        .contains("retargeted second database"));
 }
 
 #[test]
@@ -368,7 +628,7 @@ fn initialized_database_exposes_read_pages_and_confirmed_activity_cleanup() {
     let before_cleanup = page_value;
     let preview = process.post(
         "/api/activity/cleanup/preview",
-        r#"{"from":"2000-01-01T00:00:00Z","to":"2999-01-01T00:00:00Z"}"#,
+        &cleanup_window().to_string(),
         &csrf,
     );
     assert!(preview.starts_with("HTTP/1.1 200"), "{preview}");
@@ -377,7 +637,7 @@ fn initialized_database_exposes_read_pages_and_confirmed_activity_cleanup() {
     let preview_id = preview_value["preview_id"].as_str().unwrap();
     let cancelled = process.post(
         "/api/activity/cleanup/cancel",
-        &format!(r#"{{"preview_id":"{preview_id}"}}"#),
+        &json!({"page_id": TEST_PAGE, "preview_id": preview_id}).to_string(),
         &csrf,
     );
     assert!(cancelled.starts_with("HTTP/1.1 200"), "{cancelled}");
@@ -388,17 +648,16 @@ fn initialized_database_exposes_read_pages_and_confirmed_activity_cleanup() {
 
     let preview = process.post(
         "/api/activity/cleanup/preview",
-        r#"{"from":"2000-01-01T00:00:00Z","to":"2999-01-01T00:00:00Z"}"#,
+        &cleanup_window().to_string(),
         &csrf,
     );
     let preview_value: serde_json::Value =
         serde_json::from_str(preview.split_once("\r\n\r\n").unwrap().1).unwrap();
     let preview_id = preview_value["preview_id"].as_str().unwrap();
-    let confirmed = process.post(
-        "/api/activity/cleanup/confirm",
-        &format!(r#"{{"from":"2000-01-01T00:00:00Z","to":"2999-01-01T00:00:00Z","preview_id":"{preview_id}","confirmation":true}}"#),
-        &csrf,
-    );
+    let mut body = cleanup_window();
+    body["preview_id"] = json!(preview_id);
+    body["confirmation"] = json!(true);
+    let confirmed = process.post("/api/activity/cleanup/confirm", &body.to_string(), &csrf);
     assert!(confirmed.starts_with("HTTP/1.1 200"), "{confirmed}");
     let after_confirm = process.get("/api/memories?placement=universal&limit=1&offset=0");
     assert_eq!(
@@ -406,6 +665,125 @@ fn initialized_database_exposes_read_pages_and_confirmed_activity_cleanup() {
             .unwrap(),
         before_cleanup
     );
+}
+
+#[test]
+fn cleanup_rejects_missing_malformed_or_oversized_page_ids() {
+    let process = WebProcess::start();
+    let bootstrap = response_json(&process.get("/api/bootstrap"), 200);
+    let csrf = bootstrap["csrf"].as_str().unwrap();
+    for action in ["preview", "confirm", "cancel"] {
+        let path = format!("/api/activity/cleanup/{action}");
+        let mut body = cleanup_window();
+        if action != "preview" {
+            body["preview_id"] = json!("0".repeat(64));
+        }
+        if action == "confirm" {
+            body["confirmation"] = json!(true);
+        } else if action == "cancel" {
+            body.as_object_mut().unwrap().remove("from");
+            body.as_object_mut().unwrap().remove("to");
+        }
+        body.as_object_mut().unwrap().remove("page_id");
+        assert_api_error(
+            &process.post(&path, &body.to_string(), csrf),
+            400,
+            "invalid_request",
+        );
+        for id in [
+            "browser".to_owned(),
+            TEST_PAGE.to_uppercase(),
+            "a".repeat(4096),
+        ] {
+            body["page_id"] = json!(id);
+            assert_api_error(
+                &process.post(&path, &body.to_string(), csrf),
+                400,
+                "invalid_request",
+            );
+        }
+    }
+}
+
+#[test]
+fn cleanup_delete_journal_http_commits_and_rejects_external_locks() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("fixture.db");
+    let mut store = memocap::activity::ActivityStore::open(&db).unwrap();
+    store
+        .record(&memocap::activity::ActivityEvent {
+            operation_id: TEST_OPERATION.parse().unwrap(),
+            related_operation_id: None,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            elapsed_ms: 0,
+            context: Default::default(),
+            detail: memocap::activity::ActivityDetail::Recall(memocap::activity::RecallActivity {
+                status: memocap::activity::RecallStatus::Empty,
+                searched_placements: vec![],
+                query_terms: vec![],
+                matched_ids: vec![],
+                returned_ids: vec![],
+            }),
+            receipt: None,
+        })
+        .unwrap();
+    drop(store);
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    let journal = || {
+        lock.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    assert_eq!(
+        lock.query_row("PRAGMA journal_mode=DELETE", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "delete"
+    );
+    let count = || {
+        lock.query_row("SELECT count(*) FROM activity_events", [], |row| {
+            row.get::<_, usize>(0)
+        })
+        .unwrap()
+    };
+    let process = WebProcess::start_with_db(Some(&db));
+    let bootstrap = response_json(&process.get("/api/bootstrap"), 200);
+    let csrf = bootstrap["csrf"].as_str().unwrap();
+    let preview = || {
+        let mut body = cleanup_window();
+        let response = response_json(
+            &process.post("/api/activity/cleanup/preview", &body.to_string(), csrf),
+            200,
+        );
+        assert_eq!(response["count"], 1);
+        assert_eq!(response["visible_count"], 1);
+        assert_eq!(response["remaining"], 0);
+        body["preview_id"] = response["preview_id"].clone();
+        body["confirmation"] = json!(true);
+        body.to_string()
+    };
+    let confirm = |body: &str| process.post("/api/activity/cleanup/confirm", body, csrf);
+    assert_eq!(count(), 1);
+    let before = logical_database_snapshot(&db);
+    for sql in ["BEGIN IMMEDIATE", "BEGIN; SELECT * FROM activity_events"] {
+        let body = preview();
+        lock.execute_batch(sql).unwrap();
+        assert_api_error(&confirm(&body), 503, "busy");
+        lock.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(count(), 1);
+        assert_eq!(logical_database_snapshot(&db), before);
+        assert_api_error(&confirm(&body), 409, "stale");
+        println!(
+            "DELETE journal, {sql}: preview=200 (1 row), confirm=503 busy, rows=1, retry=409 stale"
+        );
+    }
+    let confirmed = response_json(&confirm(&preview()), 200);
+    assert_eq!(
+        confirmed,
+        json!({"deleted":1,"readback_count":0,"readback_unknown":false})
+    );
+    assert_eq!(count(), 0);
+    assert_eq!(journal(), "delete");
+    println!("DELETE journal, no external lock: preview=200 (1 row), confirm=200, readback=0, independent count=0, journal=delete");
 }
 
 #[test]

@@ -608,7 +608,7 @@ fn is_legacy_scope_id(value: &str) -> bool {
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(is_lowercase_hex))
 }
 
-fn is_canonical_uuid(value: &str) -> bool {
+pub(crate) fn is_canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
             matches!(index, 8 | 13 | 18 | 23) && byte == b'-'

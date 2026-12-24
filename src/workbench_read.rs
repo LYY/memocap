@@ -438,19 +438,8 @@ fn db_error(e: anyhow::Error) -> ReadError {
             ReadErrorCode::Corrupt
         }
     } else if e.is::<std::io::Error>()
-        || matches!(
-            sqlite_code(&e),
-            Some(
-                CannotOpen
-                    | PermissionDenied
-                    | ReadOnly
-                    | DatabaseBusy
-                    | DatabaseLocked
-                    | SystemIoFailure
-                    | FileLockingProtocolFailed
-                    | AuthorizationForStatementDenied
-            )
-        )
+        || matches!(sqlite_code(&e), Some(DatabaseBusy | DatabaseLocked))
+        || crate::readonly::sqlite_unavailable(sqlite_code(&e))
     {
         ReadErrorCode::Unreadable
     } else {

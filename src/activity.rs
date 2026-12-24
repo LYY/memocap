@@ -37,7 +37,10 @@ pub fn record_after_commit(core_path: &Path, event: &ActivityEvent) -> ActivityS
 impl ActivityStore {
     pub fn open_readonly(core_path: &Path) -> Result<Self> {
         let path = core_path.to_path_buf();
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         let filename = path
             .file_name()
             .ok_or_else(|| ActivityError::InvalidInput("activity path needs a filename".into()))?;
@@ -164,6 +167,13 @@ impl ActivityStore {
             decode(id, &at, &json)
         })
         .collect()
+    }
+
+    pub(super) fn release_read_snapshot(&self) -> Result<()> {
+        if !self.connection.is_autocommit() {
+            self.connection.execute_batch("ROLLBACK")?;
+        }
+        Ok(())
     }
 }
 

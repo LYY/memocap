@@ -203,6 +203,28 @@ const tableRows = caption => page.evaluate(caption => Object.fromEntries([...([.
 const dates = async (start, end, scope = '') => { await field('from', start.slice(0, 19), scope); await field('to', end.slice(0, 19), scope); };
 const history = async () => browser.cdp.send('Page.getNavigationHistory', {}, await page.resolveSessionId());
 
+async function holdSearchBody() {
+  // Keep the real network response; pause only after parsing its body.
+  await page.evaluate(() => {
+    const originalJSON = Response.prototype.json;
+    window.__held = window.__released = false;
+    Response.prototype.json = async function (...args) {
+      const value = await originalJSON.apply(this, args);
+      if (this.url.endsWith('/api/search') && !window.__held) {
+        Response.prototype.json = originalJSON;
+        window.__held = true;
+        await new Promise(resolve => { window.__release = resolve; });
+        window.__released = true;
+      }
+      return value;
+    };
+  });
+}
+const releaseSearchBody = async () => {
+  await page.evaluate(() => window.__release());
+  await wait(() => window.__released);
+};
+
 async function browseCases() {
   await caseOf('W01 no-login desktop start and reload', async () => {
     await ready(); await has('[aria-label="Memory results"]', '1–12');
@@ -253,30 +275,39 @@ async function browseCases() {
     await field('placement', 'universal'); await field('budget', '0'); await button('Search library');
     await resultStatus(1, 0); await has('[aria-label="Search results"]', 'No complete result returned');
     await field('query', 'zzabsentfixture'); await field('budget', ''); await button('Search library'); await resultStatus(0, 0); await has('[aria-label="Search results"]', 'No matches');
-    // Delay only the real parsed response *after* successful network completion.
-    await page.evaluate(() => {
-      const originalJSON = Response.prototype.json;
-      window.__held = false;
-      Response.prototype.json = async function (...args) {
-        const value = await originalJSON.apply(this, args);
-        if (this.url.endsWith('/api/search') && !window.__held) {
-          window.__held = true;
-          await new Promise(resolve => { window.__release = resolve; });
-          window.__released = true;
-        }
-        return value;
-      };
-    });
+    await holdSearchBody();
     await field('placement', ''); await field('query', query);
     await action(endpoint('search'), () => button('Search library')); await wait(() => window.__held);
     await tab('memories'); await tab('search');
     await field('placement', placement); await button('Search library'); await resultStatus(1, 1);
-    await page.evaluate(() => window.__release()); await wait(() => window.__released);
+    await releaseSearchBody();
     assert.equal((await rows('[data-memory-id]')).length, 1); assert.equal((await rows('[data-memory-id]'))[0].placement, placement);
     await resultStatus(1, 1);
     assert(!(JSON.stringify(await history())).includes(query));
     await shot('desktop-search');
     return { matched: 2, returned: 2, budgetMatched: 1, budgetReturned: 0, staleIgnored: true };
+  });
+  await caseOf('H4 locally invalid search rejects an older parsed response', async () => {
+    const results = '[aria-label="Search results"]';
+    for (const invalid of ['   ', '界'.repeat(1500)]) {
+      await holdSearchBody();
+      await field('placement', 'universal'); await field('query', query);
+      const older = await action(endpoint('search'), () => button('Search library'));
+      assert.equal(parse(older).returned_count, 1);
+      await wait(() => window.__held);
+      await field('placement', placement); await field('query', invalid);
+      const snoop = pageSnoops.get(page);
+      const searchPosts = () => snoop.peek().filter(endpoint('search')).length;
+      const priorPosts = searchPosts();
+      await button('Search library'); await has(results, 'Request not accepted');
+      await releaseSearchBody();
+      assert.match(await text(results), /Request not accepted/);
+      assert.equal((await rows(`${results} [data-memory-id]`)).length, 0);
+      assert.equal(await page.evaluate(() => location.hash), '#search');
+      assert.equal(searchPosts(), priorPosts);
+    }
+    await shot('desktop-search-invalid-held');
+    return { priorResponse: 200, localError: 'invalid_request', invalidUtf8Bytes: 4500, staleRows: 0 };
   });
 }
 
@@ -351,6 +382,74 @@ async function activityCases() {
   });
 }
 
+async function categoryCoverage() {
+  await caseOf('H6 phase row totals and observed category coverage', async () => {
+    await tab('analytics'); await has('main', 'Metric populations');
+    await dates(eventStamp(-180000), eventStamp(60000));
+    const data = parse(await action(endpoint('analytics'), () => button('Apply window')));
+    await has('main', 'Metric populations');
+    assert.equal(new Set([fixture.first, fixture.second, fixture.empty, fixture.failed, fixture.write]).size, 4);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.stat')].map(e => e.innerText.replace(/\s+/g, ' '))),
+      ['5 Visible phase rows', '4 Read-category events', '1 Write-category events']);
+    const read = { count: 4, min_ms: midnight - 120000, max_ms: midnight + 30000 };
+    const write = { count: 1, min_ms: midnight - 150000, max_ms: midnight - 150000 };
+    assert.deepEqual(data.per_category, { read, write });
+    const utc = ms => new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
+    const observed = await tableRows('Observed coverage by category');
+    assert.deepEqual(observed, { Reads: ['4', utc(read.min_ms), utc(read.max_ms)],
+      Writes: ['1', utc(write.min_ms), utc(write.max_ms)] });
+    const coverageShot = async name => {
+      await page.evaluate(() => [...document.querySelectorAll('caption')]
+        .find(e => e.textContent === 'Observed coverage by category').scrollIntoView({ block: 'center' }));
+      await shot(name);
+    };
+    await coverageShot('desktop-analytics-coverage');
+    await dates(eventStamp(-86400000-3600000), eventStamp(-86400000)); await button('Apply window');
+    await has('main', 'No activity in this window');
+    const empty = await tableRows('Observed coverage by category');
+    assert.deepEqual(empty, { Reads: ['0', 'Unknown', 'Unknown'], Writes: ['0', 'Unknown', 'Unknown'] });
+    await coverageShot('desktop-analytics-coverage-unknown');
+    await button('Last 7 days'); await has('main', 'Metric populations');
+    return { phaseRows: 5, distinctOperationIds: 4, observed, empty };
+  });
+}
+
+async function injectionReference() {
+  await caseOf('M3 typed injection reference opens exact current memory', async () => {
+    const clone = join(dir, 'injection-reference.db');
+    sql(c => c.run('VACUUM INTO ?', [clone]));
+    sql(c => {
+      const r = c.query('SELECT event_json, started_at_ms, recorded_at FROM activity_events WHERE operation_id=? AND phase=?').get(fixture.first, 'recall');
+      const event = JSON.parse(r.event_json);
+      const args = { id: HIGH, placement: 'universal', content_hash: hash(original) };
+      event.receipt = null;
+      event.detail = { phase: 'injection_prepared', metadata: { status: 'ok', injected_ids: [HIGH], cache_hit: false,
+        references: [{ ...args, completeness: 'full', read: { tool: 'memocap_read', arguments: args } }],
+        discovery: { kind: 'library' }, truncated: false } };
+      // The database stores typed i64 numbers; never round-trip them through JS Number.
+      const encoded = JSON.stringify(event).replaceAll(JSON.stringify(HIGH), HIGH);
+      c.run('INSERT INTO activity_events(operation_id,phase,category,started_at_ms,recorded_at,event_json) VALUES(?,?,?,?,?,?)',
+        [event.operation_id, event.detail.phase, 'read', r.started_at_ms, r.recorded_at, encoded]);
+    }, clone);
+    const before = snapshot(clone);
+    page = await newPage(await startServer(clone)); await ready(); await tab('activity');
+    const detail = '[aria-label="Operation detail"]';
+    const entry = await action(endpoint(`activity/${fixture.first}`),
+      () => click(`[data-operation-id="${fixture.first}"][data-phase="injection_prepared"]`));
+    await has(detail, 'Injection prepared');
+    const [event] = parse(entry);
+    assert.equal(event.detail.metadata.references[0].id, HIGH);
+    const link = `${detail} a[href="#memories/${HIGH}/universal"]`;
+    assert.equal(await text(link), `Open current memory ${HIGH} · universal`);
+    await shot('desktop-injection-reference');
+    await click(link);
+    await has('#view-title', 'Memories');
+    await has('main', '原文末尾。');
+    assert.deepEqual(snapshot(clone), before);
+    return { id: HIGH, placement: 'universal', phase: 'injection_prepared' };
+  });
+}
+
 async function previewRange() {
   await button('Preview cleanup…');
   await dates(from, to, 'dialog');
@@ -361,9 +460,9 @@ async function previewRange() {
   assert.equal(Date.parse(p.from), Date.parse(from)); assert.equal(Date.parse(p.to), Date.parse(to));
   assert.equal(p.aggregate_before.per_category.read.count, 4); assert.equal(p.aggregate_after.per_category.read.count, 2);
   assert.deepEqual(await tableRows('Projected visible statistics'), { Reads: ['4', '2'], Writes: ['1', '1'], Write: ['1', '1'], Recall: ['4', '2'] });
-  return p;
+  return { ...p, page_id: JSON.parse(entry.postData).page_id };
 }
-const confirmBody = p => ({ preview_id: p.preview_id, from: p.from, to: p.to, confirmation: true });
+const confirmBody = p => ({ page_id: p.page_id, preview_id: p.preview_id, from: p.from, to: p.to, confirmation: true });
 async function authenticPost(path, body, proof = true) {
   return page.evaluate(async ({ path, body, proof }) => {
     const bootstrap = await fetch('/api/bootstrap', { headers: { 'X-Memocap-Request': '1' } }).then(r => r.json());
@@ -413,6 +512,48 @@ async function cleanupCases() {
     assert.deepEqual((await tableRows('Metric populations'))['Empty recalls'], ['1 / 1', '100%', '1 / 1 · 100%', '0']);
     await shot('desktop-analytics-after-cleanup');
     return { from: p.from, to: p.to, deleted: result.deleted, remaining: result.readback_count, coreLedgerBackupUnchanged: true };
+  });
+}
+
+async function twoTabCleanup() {
+  await caseOf('H5 independent cleanup previews in two Chromium tabs', async () => {
+    const clone = join(dir, 'two-tabs.db');
+    sql(c => c.run('VACUUM INTO ?', [clone]));
+    const cloneOrigin = await startServer(clone);
+    const before = snapshot(clone);
+    page = await newPage(cloneOrigin);
+    const first = page;
+    await ready(); await tab('activity');
+    const a = await previewRange();
+    page = await newPage(cloneOrigin);
+    await ready(); await tab('activity');
+    const b = await previewRange();
+    assert.notEqual(a.preview_id, b.preview_id);
+    const wrongPage = await authenticPost('activity/cleanup/confirm', { ...confirmBody(a), page_id: b.page_id });
+    assert.equal(wrongPage.status, 409); assert.equal(wrongPage.body.code, 'stale');
+    const wrongCancel = await authenticPost('activity/cleanup/cancel', { page_id: b.page_id, preview_id: a.preview_id });
+    assert.equal(wrongCancel.status, 409); assert.equal(wrongCancel.body.code, 'stale');
+    const canceled = await action(endpoint('activity/cleanup/cancel'), () => button('Cancel preview', 'dialog'));
+    await has('main', 'Preview canceled. No activity was deleted.');
+    const stale = await authenticPost('activity/cleanup/confirm', confirmBody(b));
+    assert.equal(stale.status, 409); assert.equal(stale.body.code, 'stale');
+    assert.deepEqual(snapshot(clone), before);
+    page = first;
+    const confirmed = await action(endpoint('activity/cleanup/confirm'), () => button('Confirm deletion', 'dialog'));
+    assert.equal(parse(confirmed).deleted, 2);
+    await has('main', 'Deleted 2 activity rows. Readback: 3 physical rows remain.');
+    for (const id of [a.page_id, b.page_id]) assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.notEqual(a.page_id, b.page_id);
+    assert.equal(JSON.parse(canceled.postData).page_id, b.page_id);
+    assert.equal(JSON.parse(confirmed.postData).page_id, a.page_id);
+    const after = snapshot(clone);
+    const retained = before.tables.activity_events.filter(x => {
+      const start = Number(JSON.parse(x).started_at_ms);
+      return start < Date.parse(from) || start >= Date.parse(to);
+    });
+    assert.deepEqual(after, { ...before, tables: { ...before.tables, activity_events: retained } });
+    await shot('desktop-cleanup-two-tabs-confirmed');
+    return { distinctPages: true, wrongPage: wrongPage.status, wrongCancel: wrongCancel.status, stale: stale.status, deleted: 2 };
   });
 }
 
@@ -610,11 +751,14 @@ try {
   await browseCases();
   unchanged(baseline, 'after-browse');
   await activityCases();
+  await categoryCoverage();
   unchanged(baseline, 'after-analytics');
   await securityCases();
   await mobileCases();
   await errorCases();
   unchanged(baseline, 'after-errors');
+  await twoTabCleanup();
+  await injectionReference();
   page = await newPage(origin); await ready();
   await cleanupCases();
   await auditNetwork();

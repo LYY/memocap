@@ -201,8 +201,13 @@ fn cleanup_preview_is_page_scoped_expiring_and_rejects_mutated_rows() {
     )
     .is_err());
     let preview = preview_cleanup(&store, &registry, "page-a", FROM, TO).unwrap();
+    let canceled = preview_cleanup(&store, &registry, "page-b", FROM, TO).unwrap();
     let before = image(&path);
     *now.lock().unwrap() += 300_000;
+    assert!(matches!(
+        registry.cancel("page-b", &canceled.preview_id),
+        Err(ActivityError::Conflict)
+    ));
     assert!(matches!(
         workbench::confirm_cleanup(
             &store,
@@ -466,6 +471,7 @@ fn wrong_page_confirm_and_cancel_leave_owner_authorized() {
         let (_dir, s) = fixture();
         let r = CleanupRegistry::new();
         let id = token(&s, &r, "owner");
+        let other = token(&s, &r, "other");
         let before = image(s.path());
         if cancel {
             assert!(matches!(
@@ -478,6 +484,7 @@ fn wrong_page_confirm_and_cancel_leave_owner_authorized() {
                 Err(ActivityError::Conflict)
             ));
         }
+        r.cancel("other", &other).unwrap();
         assert_eq!(image(s.path()), before);
         assert_eq!(confirm(&s, &r, &id).unwrap().deleted, 1);
     }
@@ -563,6 +570,29 @@ fn busy_begin_and_blocked_commit_leave_entire_database_unchanged() {
         assert!(matches!(confirm(&s, &r, &id), Err(ActivityError::Conflict)));
     }
 }
+
+#[test]
+fn rollback_journal_cleanup_succeeds_with_the_preview_snapshot_open() {
+    let (_dir, store) = fixture();
+    let path = store.path().to_owned();
+    drop(store);
+
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch("PRAGMA journal_mode=DELETE")
+        .unwrap();
+    drop(connection);
+
+    let store = ActivityStore::open_readonly(&path).unwrap();
+    let registry = CleanupRegistry::new();
+    let preview = preview_cleanup(&store, &registry, "owner", FROM, TO).unwrap();
+    let result = confirm(&store, &registry, &preview.preview_id).unwrap();
+
+    assert_eq!(result.deleted, 1);
+    assert_eq!(result.readback_count, Some(0));
+    assert_eq!(image(&path)["activity_events"].len(), 0);
+}
+
 #[test]
 fn explicit_range_and_database_are_required() {
     let (_a, s) = fixture();

@@ -7,6 +7,7 @@ export const phases = [['write', 'Write'], ['recall', 'Recall'], ['injection_pre
 export const label = key => (key ?? 'unknown').replaceAll('_', ' ');
 const phaseLabel = key => phases.find(([phase]) => phase === key)?.[1] ?? label(key);
 const ids = values => values?.length ? mono(values.join(', ')) : 'None recorded';
+const page_id = crypto.randomUUID();
 
 export function activityRows(items, show) {
   return records(items.map(row => {
@@ -68,7 +69,7 @@ function renderOperation(event, go) {
     phaseFacts.push(['Searched placements', ids(m.searched_placements)], ['Matched IDs', ids(m.matched_ids)], ['Returned IDs', ids(m.returned_ids)]);
   } else {
     phaseFacts.push(['Memory IDs', ids(m.injected_ids ?? m.memory_ids)]);
-    for (const ref of m.references ?? []) references.push({ id: ref.memory_id, placement: ref.placement });
+    for (const ref of m.references ?? []) references.push({ id: ref.id, placement: ref.placement });
   }
   const links = references.flatMap(({ id, placement }) => {
     const hash = memoryHash('memories', id, placement);
@@ -167,7 +168,7 @@ function cleanupDialog(root, slots, publish, refresh) {
     if (busy) return;
     const id = pending?.preview_id;
     close();
-    if (id) slots.run('cleanup-cancel', signal => request('activity/cleanup/cancel', { body: { preview_id: id }, signal }),
+    if (id) slots.run('cleanup-cancel', signal => request('activity/cleanup/cancel', { body: { page_id, preview_id: id }, signal }),
       () => publish('Preview canceled. No activity was deleted.'),
       error => publish(`Nothing was confirmed. The preview may remain until expiry (${error.code}).`, 'warning'));
   }
@@ -182,7 +183,7 @@ function cleanupDialog(root, slots, publish, refresh) {
       if (!window) { feedback.replaceChildren(problem(new WorkbenchError('invalid_request'))); return; }
       busy = true;
       content.replaceChildren(waiting('Checking cleanup impact…'));
-      slots.run('cleanup', signal => request('activity/cleanup/preview', { signal, body: window }), preview => {
+      slots.run('cleanup', signal => request('activity/cleanup/preview', { signal, body: { ...window, page_id } }), preview => {
         busy = false;
         pending = preview;
         showPreview();
@@ -234,7 +235,7 @@ function cleanupDialog(root, slots, publish, refresh) {
     clearTimeout(expiry);
     content.replaceChildren(waiting('Confirming once and checking remaining rows…'));
     const { preview_id, from, to } = preview;
-    slots.run('cleanup', signal => request('activity/cleanup/confirm', { signal, body: { preview_id, from, to, confirmation: true } }), result => {
+    slots.run('cleanup', signal => request('activity/cleanup/confirm', { signal, body: { page_id, preview_id, from, to, confirmation: true } }), result => {
       busy = false;
       close();
       if (result.readback_unknown) publish(`Deleted ${result.deleted} activity rows; actual remaining count is unknown. Verify before further cleanup.`, 'warning', true);

@@ -8,7 +8,11 @@ use axum::{
     Json, Router,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    ffi::OsString,
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+};
 use tokio::sync::Semaphore;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
@@ -22,11 +26,19 @@ tokio::task_local! {
 
 #[derive(Clone)]
 struct AppState {
-    db: PathBuf,
+    db: Option<PathBuf>,
     origin: String,
     csrf: String,
     slots: Arc<Semaphore>,
     cleanup: crate::activity::workbench::CleanupRegistry,
+}
+
+impl AppState {
+    fn database(&self) -> Result<PathBuf, ApiError> {
+        self.db
+            .clone()
+            .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -147,6 +159,7 @@ struct ActivityQuery {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CleanupPreviewBody {
+    page_id: Option<String>,
     from: String,
     to: String,
 }
@@ -154,6 +167,7 @@ struct CleanupPreviewBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CleanupConfirmBody {
+    page_id: Option<String>,
     from: String,
     to: String,
     preview_id: Option<String>,
@@ -163,6 +177,7 @@ struct CleanupConfirmBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CleanupCancelBody {
+    page_id: Option<String>,
     preview_id: String,
 }
 
@@ -197,7 +212,59 @@ pub fn run_blocking(db: PathBuf) -> anyhow::Result<()> {
     runtime.block_on(run(db))
 }
 
+fn pin_database_path(path: PathBuf) -> anyhow::Result<PathBuf> {
+    let path = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let filename = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("database path needs a filename"))?
+        .to_owned();
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| FsPath::new("."));
+    let mut existing = parent.to_owned();
+    let mut missing = Vec::<OsString>::new();
+    let resolved_parent = loop {
+        match existing.canonicalize() {
+            Ok(resolved) => break resolved,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if existing
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_symlink())
+                {
+                    return Err(error.into());
+                }
+                let component = existing.file_name().ok_or_else(|| {
+                    anyhow::anyhow!("database parent path has no existing ancestor")
+                })?;
+                missing.push(component.to_owned());
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("database parent path has no ancestor"))?
+                    .to_owned();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let mut resolved = resolved_parent;
+    for component in missing.iter().rev() {
+        resolved.push(component);
+    }
+    resolved.push(filename);
+    Ok(resolved)
+}
+
 async fn run(db: PathBuf) -> anyhow::Result<()> {
+    let db = match pin_database_path(db) {
+        Ok(path) => Some(path),
+        // Without a resolved location, never retry the configured alias at request time.
+        Err(error) if error.is::<std::io::Error>() => None,
+        Err(error) => return Err(error),
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let csrf = random_id(32);
@@ -435,7 +502,7 @@ async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
 }
 
 async fn status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let db = state.db.clone();
+    let db = state.database()?;
     let name = db
         .file_name()
         .and_then(|value| value.to_str())
@@ -526,7 +593,7 @@ fn parse_query<T: DeserializeOwned>(raw: Option<String>) -> Result<T, ApiError> 
 async fn placements(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<crate::workbench_read::PlacementCount>>, ApiError> {
-    let db = state.db.clone();
+    let db = state.database()?;
     Ok(Json(
         blocking(&state, move || {
             crate::workbench_read::WorkbenchRead::new(db).placements()
@@ -540,7 +607,7 @@ async fn memories(
     RawQuery(raw): RawQuery,
 ) -> Result<Json<crate::workbench_read::Page<crate::workbench_read::MemoryListItem>>, ApiError> {
     let query: MemoryQuery = parse_query(raw)?;
-    let db = state.db.clone();
+    let db = state.database()?;
     Ok(Json(
         blocking(&state, move || {
             crate::workbench_read::WorkbenchRead::new(db).list(
@@ -566,7 +633,7 @@ async fn memory(
     let placement = query
         .placement
         .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "invalid_request"))?;
-    let db = state.db.clone();
+    let db = state.database()?;
     Ok(Json(
         blocking(&state, move || {
             crate::workbench_read::WorkbenchRead::new(db).detail(id, &placement)
@@ -581,7 +648,7 @@ async fn search(
 ) -> Result<Json<crate::workbench_read::SearchResponse>, ApiError> {
     let query: SearchBody = serde_json::from_slice(&body)
         .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_json"))?;
-    let db = state.db.clone();
+    let db = state.database()?;
     Ok(Json(
         blocking(&state, move || {
             crate::workbench_read::WorkbenchRead::new(db).search(
@@ -598,20 +665,31 @@ async fn search(
 }
 
 fn activity_error(error: crate::activity::ActivityError) -> ApiError {
+    use crate::activity::ActivityError::*;
     let (status, code) = match error {
-        crate::activity::ActivityError::InvalidInput(_) => {
-            (StatusCode::BAD_REQUEST, "invalid_request")
+        InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
+        Conflict => (StatusCode::CONFLICT, "stale"),
+        error => {
+            let code = match error {
+                Busy => "busy",
+                UnsupportedVersion { major: 2, minor: 2 } => "upgrade_needed",
+                UnsupportedVersion { major, minor } if (major, minor) > (2, 3) => "future_schema",
+                Io(error) if error.kind() == std::io::ErrorKind::NotFound => "not_initialized",
+                Sqlite(error) if crate::readonly::sqlite_unavailable(error.sqlite_error_code()) => {
+                    "unavailable"
+                }
+                Io(_) => "unavailable",
+                _ => "corrupt",
+            };
+            (StatusCode::SERVICE_UNAVAILABLE, code)
         }
-        crate::activity::ActivityError::Conflict => (StatusCode::CONFLICT, "stale"),
-        crate::activity::ActivityError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
-        crate::activity::ActivityError::UnknownSchema
-        | crate::activity::ActivityError::UnsupportedVersion { .. } => {
-            (StatusCode::SERVICE_UNAVAILABLE, "upgrade_needed")
-        }
-        crate::activity::ActivityError::Corrupt(_) => (StatusCode::SERVICE_UNAVAILABLE, "corrupt"),
-        _ => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     };
     api_error(status, code)
+}
+
+fn cleanup_page(page: Option<String>) -> Result<String, ApiError> {
+    page.filter(|id| crate::scope::is_canonical_uuid(id))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "invalid_request"))
 }
 
 async fn cleanup_preview(
@@ -620,7 +698,8 @@ async fn cleanup_preview(
 ) -> Result<Json<crate::activity::workbench::CleanupPreview>, ApiError> {
     let body: CleanupPreviewBody = serde_json::from_slice(&body)
         .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_json"))?;
-    let db = state.db.clone();
+    let page = cleanup_page(body.page_id)?;
+    let db = state.database()?;
     let registry = state.cleanup.clone();
     let request_id = operation_id();
     let permit = state
@@ -633,7 +712,7 @@ async fn cleanup_preview(
             .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
             .and_then(|store| {
                 crate::activity::workbench::preview_cleanup(
-                    &store, &registry, "browser", &body.from, &body.to,
+                    &store, &registry, &page, &body.from, &body.to,
                 )
                 .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
             });
@@ -651,11 +730,12 @@ async fn cleanup_confirm(
 ) -> Result<Json<crate::activity::workbench::CleanupResult>, ApiError> {
     let body: CleanupConfirmBody = serde_json::from_slice(&body)
         .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_json"))?;
+    let page = cleanup_page(body.page_id)?;
     let id = body
         .preview_id
         .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "invalid_request"))?;
     let confirmation = body.confirmation.unwrap_or(false);
-    let db = state.db.clone();
+    let db = state.database()?;
     let registry = state.cleanup.clone();
     let request_id = operation_id();
     let permit = state
@@ -670,7 +750,7 @@ async fn cleanup_confirm(
                 crate::activity::workbench::confirm_cleanup(
                     &store,
                     &registry,
-                    "browser",
+                    &page,
                     &id,
                     &body.from,
                     &body.to,
@@ -692,16 +772,57 @@ async fn cleanup_cancel(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let body: CleanupCancelBody = serde_json::from_slice(&body)
         .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_json"))?;
-    let id = body.preview_id;
+    let page = cleanup_page(body.page_id)?;
     state
         .cleanup
-        .cancel("browser", &id)
+        .cancel(&page, &body.preview_id)
         .map_err(activity_error)?;
     Ok(Json(serde_json::json!({"cancelled": true})))
 }
 
-fn activity_query(query: ActivityQuery) -> crate::activity::workbench::WorkbenchQuery {
-    crate::activity::workbench::WorkbenchQuery {
+fn activity_query(
+    query: ActivityQuery,
+) -> Result<crate::activity::workbench::WorkbenchQuery, ApiError> {
+    use crate::scope::{OperationId, RepositoryId};
+
+    if query.phase.as_deref().is_some_and(|phase| {
+        !matches!(
+            phase,
+            "write" | "recall" | "injection_prepared" | "injection_observed" | "capture_review"
+        )
+    }) || query.status.as_deref().is_some_and(|status| {
+        !matches!(
+            status,
+            "ok" | "empty"
+                | "skipped"
+                | "failed"
+                | "inserted"
+                | "updated"
+                | "deleted"
+                | "rejected"
+                | "outcome_unknown"
+                | "saved"
+                | "denied"
+                | "unknown"
+        )
+    }) || query
+        .repository
+        .as_deref()
+        .is_some_and(|id| id.parse::<RepositoryId>().is_err())
+        || query
+            .operation_id
+            .as_deref()
+            .is_some_and(|id| id.parse::<OperationId>().is_err())
+        || query
+            .limit
+            .is_some_and(|limit| !(1..=MAX_LIMIT).contains(&limit))
+        || query
+            .offset
+            .is_some_and(|offset| i64::try_from(offset).is_err())
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_request"));
+    }
+    Ok(crate::activity::workbench::WorkbenchQuery {
         from: query.from,
         to: query.to,
         as_of: query.as_of,
@@ -710,7 +831,7 @@ fn activity_query(query: ActivityQuery) -> crate::activity::workbench::Workbench
         repository: query.repository,
         operation_id: query.operation_id,
         metric: query.metric,
-    }
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -764,9 +885,6 @@ async fn activity_list(
     let mut query: ActivityQuery = parse_query(raw)?;
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let offset = query.offset.unwrap_or(0);
-    if limit == 0 || limit > MAX_LIMIT {
-        return Err(api_error(StatusCode::BAD_REQUEST, "invalid_request"));
-    }
     // The drilldown metric selects a role only after hashing the analytics population.
     // It must not become the core list's numerator-only filter.
     let drilldown = match (
@@ -780,8 +898,8 @@ async fn activity_list(
         }
         _ => return Err(api_error(StatusCode::BAD_REQUEST, "invalid_request")),
     };
-    let db = state.db.clone();
-    let query = activity_query(query);
+    let query = activity_query(query)?;
+    let db = state.database()?;
     let request_id = operation_id();
     let permit = state
         .slots
@@ -845,8 +963,8 @@ async fn analytics(
     RawQuery(raw): RawQuery,
 ) -> Result<Json<crate::activity::workbench::Analytics>, ApiError> {
     let query: ActivityQuery = parse_query(raw)?;
-    let db = state.db.clone();
-    let query = activity_query(query);
+    let query = activity_query(query)?;
+    let db = state.database()?;
     let request_id = operation_id();
     let permit = state
         .slots
@@ -874,15 +992,18 @@ async fn activity_show(
     RawQuery(raw): RawQuery,
 ) -> Result<Json<Vec<crate::activity::workbench::WebActivity>>, ApiError> {
     let query: ActivityQuery = parse_query(raw)?;
-    if query.phase.as_deref().is_none_or(str::is_empty)
+    if activity_operation_id
+        .parse::<crate::scope::OperationId>()
+        .is_err()
+        || query.phase.is_none()
         || query.metric.is_some()
         || query.role.is_some()
         || query.revision.is_some()
     {
         return Err(api_error(StatusCode::BAD_REQUEST, "invalid_request"));
     }
-    let db = state.db.clone();
-    let query = activity_query(query);
+    let query = activity_query(query)?;
+    let db = state.database()?;
     let request_id = operation_id();
     let permit = state
         .slots

@@ -152,7 +152,11 @@ impl CleanupRegistry {
         pages.remove(page).ok_or(ActivityError::Conflict)
     }
     pub fn cancel(&self, page: &str, id: &str) -> Result<()> {
-        self.take(page, id).map(drop)
+        let pending = self.take(page, id)?;
+        if (self.clock)() >= pending.expires_at {
+            return Err(ActivityError::Conflict);
+        }
+        Ok(())
     }
 }
 impl Default for CleanupRegistry {
@@ -478,15 +482,17 @@ impl PendingCleanup {
         if store.file_identity()? != self.identity {
             return Err(ActivityError::Conflict);
         }
+        // Keep the file pin, but don't block our own commit in rollback-journal mode.
+        store.release_read_snapshot()?;
         let mut connection = crate::store::schema::open_existing_writable(
             &self.identity.path,
             Duration::from_millis(100),
         )
-        .map_err(|_| ActivityError::Conflict)?;
+        .map_err(super::schema::core_error)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.identity.check(&tx)?;
         crate::store::schema::validate_existing_transaction(&tx)
-            .map_err(|_| ActivityError::UnknownSchema)?;
+            .map_err(super::schema::core_error)?;
         let mut rows = read_rows(&tx, Some(self.from), Some(self.to), None)?;
         if fingerprint_rows(&mut rows) != self.fingerprint || (registry.clock)() >= self.expires_at
         {
