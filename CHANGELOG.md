@@ -1,6 +1,13 @@
 # Changelog
 
-## memocap 0.10.0 (Unreleased)
+## memocap 0.10.1
+
+- Return `404 not_found` for an activity detail operation with no matching rows.
+- Expose the pinned database path through an explicit Workbench disclosure and
+  `GET /api/database-path`, while keeping status limited to the database
+  basename and never including paths in errors.
+
+## memocap 0.10.0 (2026-12-26)
 
 - The native binary serves the local Workbench with `memocap web`. Its embedded
   browser application exposes read-only Memories, Search, Activity, and

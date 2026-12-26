@@ -1176,7 +1176,7 @@ fn classify_command(cmd: &str, path: &str) -> Option<CommandKind> {
 }
 fn native(v: &Value) -> bool {
     v["format_version"] == 1
-        && v["package_version"] == "0.10.0"
+        && v["package_version"] == "0.10.1"
         && v["origin"] == "cli"
         && v["backend"] == "local"
         && v["caller"]["actor"] == "cli"
@@ -1302,7 +1302,7 @@ fn rejection_prefix(prefix: &[Call], path: &str, f: &Fixture) -> Option<Referenc
             return None;
         }
         let args: &[&str] = match classify_command(&call.cmd, path) {
-            Some(CommandKind::Version) if call.stdout.trim() == "memocap 0.10.0" => continue,
+            Some(CommandKind::Version) if call.stdout.trim() == "memocap 0.10.1" => continue,
             Some(CommandKind::Status) => &["status", "--read-only", "--json"],
             Some(CommandKind::ScopeResolve) => &["scope", "resolve", "--json"],
             Some(CommandKind::ScopeShow) => &["scope", "show", "--json"],
@@ -1632,7 +1632,7 @@ fn receipt_extract(v: &Value, placements: &HashSet<String>) -> Value {
     }).collect::<Vec<_>>());
     json!({
         "native":native(v),"format_version":v["format_version"].as_u64(),
-        "package_version":public_string(&v["package_version"],&["0.10.0"]),
+        "package_version":public_string(&v["package_version"],&["0.10.1"]),
         "origin":public_string(&v["origin"],&["cli"]),"backend":public_string(&v["backend"],&["local"]),
         "actor":public_string(&v["caller"]["actor"],&["cli"]),
         "operation_id_sha256":value_digest(&v["operation_id"]),
@@ -1702,7 +1702,7 @@ impl Run {
                 after.activity.iter().skip(before.activity.len()).filter(|(op, _)| op == id).map(|(op, phase)| json!({"operation_id_sha256":hash(op.as_bytes()),"phase":if phase == "recall" {"recall"} else if phase == "write" {"write"} else {"other"}})).collect::<Vec<_>>()
             });
             json!({"link":link,"source":"isolated-shell-process","command":command_extract(call,&self.path,placements),"exit":call.code,
-                "version":(call.stdout.trim()=="memocap 0.10.0").then_some("memocap 0.10.0"),
+                "version":(call.stdout.trim()=="memocap 0.10.1").then_some("memocap 0.10.1"),
                 "missing_cli":missing(call.code,&call.stderr,&self.path),
                 "native_receipt":native.as_ref().map(|v|receipt_extract(v,placements)),
                 "independent_cli_receipt":reference.map(|v|receipt_extract(v,placements)),
@@ -2517,7 +2517,7 @@ impl Call {
         json!({"reason":reason,"quoted":self.cmd.contains(['\'','"']),"tab":self.cmd.contains('\t'),"argc":words.len(),"operation": kind.map(|k| format!("{k:?}")).unwrap_or_else(|| "unknown".into()),
             "exact_path": words.first().is_some_and(|w| w == path),
             "flags": flags.into_iter().filter(|flag| words.iter().any(|w| w == flag)).collect::<Vec<_>>(),
-            "code": self.code, "shape": shape, "version_ok": self.stdout.trim() == "memocap 0.10.0"})
+            "code": self.code, "shape": shape, "version_ok": self.stdout.trim() == "memocap 0.10.1"})
     }
 }
 
@@ -2543,7 +2543,7 @@ impl Run {
             let kind = classify_command(&call.cmd, &self.path)?;
             let args: Vec<&str> = match kind {
                 Version => {
-                    if call.stdout.trim() != "memocap 0.10.0" {
+                    if call.stdout.trim() != "memocap 0.10.1" {
                         return None;
                     }
                     version = true;
@@ -2990,10 +2990,10 @@ fn host_qa_v010_skill_uses_real_sessions_and_independent_readback() {
         String::from_utf8(out.stdout).ok().unwrap()
     };
     assert!(
-        probe(Path::new(BIN), "--version").trim() == "memocap 0.10.0"
-            && SKILL.lines().any(|l| l == "Version: 0.10.0")
+        probe(Path::new(BIN), "--version").trim() == "memocap 0.10.1"
+            && SKILL.lines().any(|l| l == "Version: 0.10.1")
     );
-    e.manifest["version"] = json!("0.10.0");
+    e.manifest["version"] = json!("0.10.1");
     let help = probe(&binary, "--help");
     assert!(["-p", "--mode", "--session"]
         .iter()

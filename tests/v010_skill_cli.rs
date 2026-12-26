@@ -197,7 +197,7 @@ fn skill_saves_reads_and_updates_one_explicit_memory() {
     assert!(version.status.success(), "{version:?}");
     assert_eq!(
         String::from_utf8_lossy(&version.stdout).trim(),
-        "memocap 0.10.0"
+        "memocap 0.10.1"
     );
     let status = fixture.json(repo, &["status", "--read-only", "--json"], true);
     assert_eq!(status["status"], "ok");

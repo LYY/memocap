@@ -12,10 +12,10 @@ memocap 是独立原生可执行文件，不依赖 Node.js、npm、插件或 Ope
 
 选择已发布的 [GitHub Release](https://github.com/LYY/memocap/releases) 及对应平台的原生资产。采用新命名契约的原生发布使用 `memocap-linux-x86_64` 与 `memocap-macos-arm64`，各自附带同名派生的 `.sha256` 清单。已发布的 v0.9.1 和 v0.9.2 仍使用原始资产名 `memocap-x86_64-unknown-linux-gnu` 与 `memocap-aarch64-apple-darwin`。
 
-以下以安装 v0.10.0 为例。安装其他版本时，将 `version` 和 `asset` 同时替换为选定的发布版本及实际资产名。
+以下以安装 v0.10.1 为例。安装其他版本时，将 `version` 和 `asset` 同时替换为选定的发布版本及实际资产名。
 
 ```sh
-version=0.10.0
+version=0.10.1
 asset=memocap-linux-x86_64   # macOS arm64 使用 memocap-macos-arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # Linux 上若没有 shasum，使用 sha256sum --check。
