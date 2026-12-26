@@ -41,11 +41,11 @@ complete asset set after publication.
 Download the binary and its `.sha256` manifest from the same GitHub Release,
 then verify the checksum before running the binary:
 
-This example uses v0.10.0. For another release, select `version` and
+This example uses v0.10.1. For another release, select `version` and
 `asset` together from its published asset list.
 
 ```sh
-version=0.10.0
+version=0.10.1
 asset=memocap-linux-x86_64   # memocap-macos-arm64 on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.

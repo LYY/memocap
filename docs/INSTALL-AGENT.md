@@ -8,7 +8,7 @@ for the human guide.
 
 ## Native binary
 
-Install the native `memocap` 0.10.0 binary using the native release for the
+Install the native `memocap` 0.10.1 binary using the native release for the
 supported platform. The native CLI does not require npm, a package manager, a
 host plugin, credentials, or a managed host configuration.
 
@@ -24,7 +24,7 @@ native CLI itself.
 
 The skill checks `memocap --version` and
 `memocap status --read-only --json` before any memory operation. It continues
-only for version `0.10.0` and a successful receipt with `status: "ok"`,
+only for version `0.10.1` and a successful receipt with `status: "ok"`,
 `inspection.core_status: "ready"`, and `inspection.schema_version: "2.3"`.
 A missing database can return `status: "ok"` with
 `inspection.core_status: "not_initialized"` and a null schema version;

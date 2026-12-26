@@ -30,12 +30,12 @@ Windows is not a supported target.
 Choose the asset for your platform, download it with its checksum manifest,
 verify it, install it on `PATH`, and check the version:
 
-The example uses the v0.10.0 release. For another release, select its
+The example uses the v0.10.1 release. For another release, select its
 published version and actual asset name together from the
 [GitHub Releases page](https://github.com/LYY/memocap/releases).
 
 ```sh
-version=0.10.0
+version=0.10.1
 asset=memocap-linux-x86_64   # memocap-macos-arm64 on macOS arm64
 base="https://github.com/LYY/memocap/releases/download/v${version}"
 # On Linux, use sha256sum --check if shasum is unavailable.
@@ -83,7 +83,7 @@ The binary works without any Skill. If your agent host supports manually
 installed Skills, use the source file matching the binary's release tag:
 
 1. Run `memocap --version` and identify its exact published tag (for example,
-   `v0.10.0`).
+   `v0.10.1`).
 2. Open the [repository tags](https://github.com/LYY/memocap/tags), select
    that tag, and retrieve `skills/memocap/SKILL.md` from it, not from the
    moving default branch. Review the file before installing it.

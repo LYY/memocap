@@ -398,6 +398,7 @@ async fn run(db: PathBuf) -> anyhow::Result<()> {
         .route("/assets/{*path}", get(asset))
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/status", get(status))
+        .route("/api/database-path", get(database_path))
         .route("/api/placements", get(placements))
         .route("/api/memories", get(memories))
         .route("/api/memories/{id}", get(memory))
@@ -612,8 +613,20 @@ struct Bootstrap {
     csrf: String,
 }
 
+#[derive(Debug, Serialize)]
+struct DatabasePath {
+    path: String,
+}
+
 async fn bootstrap(State(state): State<AppState>) -> Json<Bootstrap> {
     Json(Bootstrap { csrf: state.csrf })
+}
+
+async fn database_path(State(state): State<AppState>) -> Result<Json<DatabasePath>, ApiError> {
+    let db = state.database()?;
+    Ok(Json(DatabasePath {
+        path: db.to_string_lossy().into_owned(),
+    }))
 }
 
 async fn status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
@@ -1125,6 +1138,7 @@ async fn activity_show(
     let query = activity_query(query)?;
     let db = state.database()?;
     let request_id = operation_id();
+    let response_request_id = request_id.clone();
     let permit = state
         .slots
         .clone()
@@ -1142,5 +1156,11 @@ async fn activity_show(
     })
     .await
     .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))??;
+    if value.is_empty() {
+        return Err(preserve_operation_id(
+            api_error(StatusCode::NOT_FOUND, "not_found"),
+            &response_request_id,
+        ));
+    }
     Ok(Json(value))
 }

@@ -5,7 +5,7 @@ description: Save or update a memory on explicit request, or resume work from ex
 
 # memocap
 
-Version: 0.10.0
+Version: 0.10.1
 
 This skill is an optional, explicit entry point for the native `memocap` CLI.
 It does not install a host plugin, inject context automatically, capture files,
@@ -22,7 +22,7 @@ memocap --version
 memocap status --read-only --json
 ```
 
-Continue only when the version is `0.10.0` and the status command exits
+Continue only when the version is `0.10.1` and the status command exits
 successfully with `status: "ok"`, `inspection.core_status: "ready"`, and
 `inspection.schema_version: "2.3"`. A missing database can exit successfully
 with `inspection.core_status: "not_initialized"` and a null schema version;

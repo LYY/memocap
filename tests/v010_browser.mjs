@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -234,6 +234,28 @@ async function browseCases() {
     await shot('desktop-inventory');
     await page.goto(`${origin}/`); await ready(); await has('[aria-label="Memory results"]', '1–12');
     assert.equal(await page.evaluate(() => document.cookie), '');
+  });
+  await caseOf('W01 explicit database path disclosure', async () => {
+    const pinnedPath = join(realpathSync(dir), 'library.db');
+    assert.equal(await page.evaluate(() => document.querySelector('#database-path').hidden), true);
+    assert.equal(await page.evaluate(p => document.body.innerText.includes(p), pinnedPath), false);
+    const denied = await page.evaluate(async () => {
+      const r = await fetch('/api/database-path');
+      return { status: r.status, body: await r.json() };
+    });
+    assert.equal(denied.status, 403); assert.equal(denied.body.code, 'missing_request_proof');
+    assert.equal(JSON.stringify(denied.body).includes(pinnedPath), false);
+    const pathResponse = await action(endpoint('database-path'), () => button('Show database path'));
+    assert.equal(parse(pathResponse).path, pinnedPath);
+    await has('#database-path', `Database / ${pinnedPath}`);
+    assert.equal(await page.evaluate(() => document.querySelector('#database-path-toggle').getAttribute('aria-expanded')), 'true');
+    await shot('desktop-database-path');
+    await button('Hide database path');
+    await wait(() => document.querySelector('#database-path').hidden);
+    assert.equal(await page.evaluate(() => document.querySelector('#database-path-toggle').getAttribute('aria-expanded')), 'false');
+    await page.goto(`${origin}/`); await ready();
+    assert.equal(await page.evaluate(() => document.querySelector('#database-path').hidden), true);
+    assert.equal(await page.evaluate(p => document.body.innerText.includes(p), pinnedPath), false);
   });
   await caseOf('W01 exact high integer link, full long CJK, XSS and clipboard', async () => {
     const row = `[data-memory-id="${HIGH}"][data-placement="universal"]`;
@@ -744,7 +766,7 @@ try {
   const browserPath = omowright.detectBrowsers().find(b => b.installed)?.binary;
   assert(browserPath, 'No installed owned Chromium');
   browser = await omowright.connectPipe({ browserPath, storageRoot: dir,
-    browserArgs: ['--headless', '--no-first-run', '--disable-background-networking', '--disable-sync', '--disable-component-update', '--disable-default-apps', '--no-default-browser-check', '--proxy-server=127.0.0.1:1', '--proxy-bypass-list=127.0.0.1;localhost', `--user-data-dir=${join(dir, 'profile')}`] });
+    browserArgs: ['--headless', '--no-first-run', '--disable-background-networking', '--disable-sync', '--disable-component-update', '--disable-default-apps', '--no-default-browser-check', '--proxy-server=127.0.0.1:1', '--proxy-bypass-list=127.0.0.1;localhost'] });
   save('provenance.json', { candidate: git('rev-parse', 'HEAD'), binarySha256: fileHash(binary), harnessSha256: fileHash(fileURLToPath(import.meta.url)), browserPath, entry, browser: await browser.cdp.send('Browser.getVersion'), bun: Bun.version, platform: process.platform, arch: process.arch });
   await startExpiry();
   page = await newPage(origin);

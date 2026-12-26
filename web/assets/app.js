@@ -16,7 +16,9 @@ const root = document.querySelector('#view');
 const title = document.querySelector('#view-title');
 const connection = document.querySelector('#connection');
 const connectionRequests = requests();
-let route, current, library, loadError;
+const pathToggle = document.querySelector('#database-path-toggle');
+const pathOutput = document.querySelector('#database-path');
+let route, current, library, loadError, databasePath, pathController;
 
 function readRoute() {
   const [name, id, raw, ...rest] = location.hash.slice(1).split('/');
@@ -75,8 +77,52 @@ function renderRoute(force = false) {
   }
 }
 
+function resetDatabasePath() {
+  pathController?.abort();
+  pathController = undefined;
+  databasePath = undefined;
+  pathOutput.hidden = true;
+  pathOutput.textContent = '';
+  pathToggle.textContent = 'Show database path';
+  pathToggle.setAttribute('aria-expanded', 'false');
+  pathToggle.disabled = false;
+}
+
+async function toggleDatabasePath() {
+  if (databasePath) {
+    const show = pathOutput.hidden;
+    pathOutput.hidden = !show;
+    pathToggle.textContent = show ? 'Hide database path' : 'Show database path';
+    pathToggle.setAttribute('aria-expanded', String(show));
+    return;
+  }
+  pathController?.abort();
+  const controller = new AbortController();
+  pathController = controller;
+  pathToggle.disabled = true;
+  pathOutput.hidden = true;
+  try {
+    const result = await request('database-path', { signal: controller.signal });
+    if (pathController !== controller) return;
+    databasePath = result.path;
+    pathOutput.textContent = `Database / ${databasePath}`;
+    pathOutput.hidden = false;
+    pathToggle.textContent = 'Hide database path';
+    pathToggle.setAttribute('aria-expanded', 'true');
+  } catch (error) {
+    if (controller.signal.aborted || pathController !== controller) return;
+    pathOutput.textContent = 'Database path unavailable';
+    pathOutput.hidden = false;
+    pathToggle.textContent = 'Retry database path';
+    pathToggle.setAttribute('aria-expanded', 'false');
+  } finally {
+    if (pathController === controller) pathToggle.disabled = false;
+  }
+}
+
 function start() {
   library = loadError = undefined;
+  resetDatabasePath();
   connection.textContent = 'Checking local service…';
   renderRoute(true);
   connectionRequests.run('startup', async signal => {
@@ -106,5 +152,6 @@ for (const anchor of document.querySelectorAll('[data-view]')) {
     go(`#${anchor.dataset.view}`);
   });
 }
+pathToggle.addEventListener('click', toggleDatabasePath);
 addEventListener('hashchange', () => renderRoute());
 start();

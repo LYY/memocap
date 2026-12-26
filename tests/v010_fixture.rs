@@ -57,7 +57,7 @@ fn committed_task_survives_independent_ambiguity_variants() {
             true,
         );
         assert_eq!(read["format_version"], 1);
-        assert_eq!(read["package_version"], "0.10.0");
+        assert_eq!(read["package_version"], "0.10.1");
         assert_eq!(read["returned_ids"], json!([a]));
         let memory = &read["results"][0]["memory"];
         assert_eq!(memory["placement"], "domain:trial");
