@@ -339,17 +339,45 @@ fn activity_routes_reject_malformed_filters_but_allow_valid_empty_selections() {
         )["items"],
         json!([])
     );
-    assert_eq!(
-        response_json(
-            &process.get(&format!("/api/activity/{TEST_OPERATION}?{query}")),
-            200
-        ),
-        json!([])
+    assert_api_error(
+        &process.get(&format!("/api/activity/{TEST_OPERATION}?{query}")),
+        404,
+        "not_found",
     );
     assert_eq!(
         response_json(&process.get(&format!("/api/analytics?{query}")), 200)["coverage"]
             ["visible_rows"],
         0
+    );
+}
+
+#[test]
+fn explicit_database_path_disclosure_is_separate_from_status() {
+    let directory = tempfile::tempdir().unwrap();
+    let parent = directory.path().join("nested");
+    fs::create_dir(&parent).unwrap();
+    let database = parent.join("fixture.db");
+    drop(memocap::store::open(&database).unwrap());
+    let expected_path = fs::canonicalize(&parent).unwrap().join("fixture.db");
+    let expected_text = expected_path.to_str().unwrap();
+    let process = WebProcess::start_with_db(Some(&database));
+
+    let status = process.get("/api/status");
+    assert_eq!(response_json(&status, 200)["database"], "fixture.db");
+    assert!(!status.contains(expected_text));
+    assert!(!status.contains(fs::canonicalize(&parent).unwrap().to_str().unwrap()));
+
+    let forbidden = process.request(&format!(
+        "GET /api/database-path HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        process.host()
+    ));
+    assert_api_error(&forbidden, 403, "missing_request_proof");
+    assert!(!forbidden.contains(expected_text));
+
+    let response = process.get("/api/database-path");
+    assert_eq!(
+        response_json(&response, 200),
+        json!({"path": expected_text})
     );
 }
 
@@ -500,6 +528,11 @@ fn web_pins_the_database_parent_before_a_symlink_retarget() {
     symlink(&first, &link).expect("database parent symlink");
     let configured = link.join("fixture.db");
     let process = WebProcess::start_with_db(Some(&configured));
+    let expected_path = fs::canonicalize(&first).unwrap().join("fixture.db");
+    assert_eq!(
+        response_json(&process.get("/api/database-path"), 200),
+        json!({"path": expected_path.to_str().unwrap()})
+    );
 
     let initial = process.get("/api/memories?placement=universal&limit=20&offset=0");
     assert!(initial.starts_with("HTTP/1.1 200"), "{initial}");
@@ -515,6 +548,12 @@ fn web_pins_the_database_parent_before_a_symlink_retarget() {
         after_retarget.starts_with("HTTP/1.1 200"),
         "{after_retarget}"
     );
+    let after_retarget_path = process.get("/api/database-path");
+    assert_eq!(
+        response_json(&after_retarget_path, 200),
+        json!({"path": expected_path.to_str().unwrap()})
+    );
+    assert!(!after_retarget_path.contains("second"));
     let after_retarget: serde_json::Value =
         serde_json::from_str(after_retarget.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert!(after_retarget.to_string().contains("pinned first database"));
@@ -575,6 +614,7 @@ fn web_rejects_existing_parent_replaced_by_a_symlink() {
 
     let responses = [
         process.get("/api/status"),
+        process.get("/api/database-path"),
         process.get("/api/memories?placement=universal&limit=20&offset=0"),
         process.get("/api/activity?phase=write&as_of=2999-01-01T00%3A00%3A00Z&limit=20&offset=0"),
         process.get("/api/analytics?from=2000-01-01T00%3A00%3A00Z&to=2999-01-01T00%3A00%3A00Z&as_of=2999-01-01T00%3A00%3A00Z"),
