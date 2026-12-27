@@ -1,0 +1,25 @@
+{
+  "source_commit": "50cf3683adac112a5f3ded54f0639521346517a6",
+  "package": "0.10.1",
+  "schema": "2.3",
+  "repositories": {
+    "console": "repository:1324d593cc034a815ec90bd45eab947f005d761daa2ac794a02f29b1a30e3c65",
+    "benefits": "repository:61ad3b831443b96c59b4aefc35e3146ac8a6b0cff08bd272ee0cac866dca2cca",
+    "settlement": "repository:4bc2d65b91c6324ae26344d3800e676985ce94c2d0e2f3af08410cfce4967617",
+    "other": "repository:8ade33ffa12bf7668d63221d07d08b4bc8e1a59aa5fb0a58cc40a343d83d2212",
+    "console-branch": "repository:1324d593cc034a815ec90bd45eab947f005d761daa2ac794a02f29b1a30e3c65",
+    "console-detached/src/components": "repository:1324d593cc034a815ec90bd45eab947f005d761daa2ac794a02f29b1a30e3c65"
+  },
+  "memories": {
+    "D": 1,
+    "B": 2,
+    "C": 3,
+    "convention_source": 4,
+    "preference": 5,
+    "correction": 6,
+    "convention": 7,
+    "A": 8,
+    "E": 9
+  },
+  "copy_operation": "00000000-0000-0000-0000-000000000111"
+}

@@ -1,0 +1,187 @@
+{
+  "ddl": [
+    [
+      "index",
+      "activity_retention",
+      "activity_events",
+      "CREATE INDEX activity_retention ON activity_events(category,started_at_ms DESC,sequence DESC)"
+    ],
+    [
+      "index",
+      "sqlite_autoindex_activity_events_1",
+      "activity_events",
+      null
+    ],
+    [
+      "index",
+      "sqlite_autoindex_domains_1",
+      "domains",
+      null
+    ],
+    [
+      "index",
+      "sqlite_autoindex_operation_ledger_1",
+      "operation_ledger",
+      null
+    ],
+    [
+      "index",
+      "sqlite_autoindex_repository_domain_attachments_1",
+      "repository_domain_attachments",
+      null
+    ],
+    [
+      "index",
+      "sqlite_autoindex_repository_domain_attachments_2",
+      "repository_domain_attachments",
+      null
+    ],
+    [
+      "index",
+      "sqlite_autoindex_repository_identities_1",
+      "repository_identities",
+      null
+    ],
+    [
+      "index",
+      "sqlite_autoindex_repository_locations_1",
+      "repository_locations",
+      null
+    ],
+    [
+      "index",
+      "sqlite_autoindex_repository_metadata_1",
+      "repository_metadata",
+      null
+    ],
+    [
+      "table",
+      "activity_events",
+      "activity_events",
+      "CREATE TABLE activity_events (\n    sequence INTEGER PRIMARY KEY,\n    operation_id TEXT NOT NULL,\n    phase TEXT NOT NULL CHECK(phase IN ('write','recall','injection_prepared','injection_observed','capture_review')),\n    category TEXT NOT NULL CHECK(category IN ('write','read')),\n    started_at_ms INTEGER NOT NULL,\n    recorded_at TEXT NOT NULL,\n    event_json TEXT NOT NULL,\n    UNIQUE(operation_id,phase)\n)"
+    ],
+    [
+      "table",
+      "domains",
+      "domains",
+      "CREATE TABLE domains (\n    domain_id TEXT PRIMARY KEY,\n    created_at TEXT NOT NULL\n)"
+    ],
+    [
+      "table",
+      "memories",
+      "memories",
+      "CREATE TABLE memories (\n    id INTEGER PRIMARY KEY,\n    content TEXT NOT NULL,\n    kind TEXT NOT NULL DEFAULT 'context',\n    tags TEXT NOT NULL DEFAULT '',\n    created_at TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    scope TEXT NOT NULL DEFAULT 'global',\n    topic_key TEXT NOT NULL DEFAULT '',\n    placement_kind TEXT NOT NULL DEFAULT 'universal' CHECK (placement_kind IN ('repository', 'domain', 'universal')),\n    repository_id TEXT,\n    domain_id TEXT REFERENCES domains(domain_id) ON DELETE RESTRICT,\n    organized_at TEXT DEFAULT NULL,\n    CHECK (\n        (placement_kind = 'repository' AND repository_id IS NOT NULL AND domain_id IS NULL)\n        OR (placement_kind = 'domain' AND repository_id IS NULL AND domain_id IS NOT NULL)\n        OR (placement_kind = 'universal' AND repository_id IS NULL AND domain_id IS NULL)\n    )\n)"
+    ],
+    [
+      "table",
+      "memories_fts",
+      "memories_fts",
+      "CREATE VIRTUAL TABLE memories_fts USING fts5(\n    content, tags, content='memories', content_rowid='id'\n)"
+    ],
+    [
+      "table",
+      "memories_fts_config",
+      "memories_fts_config",
+      "CREATE TABLE 'memories_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID"
+    ],
+    [
+      "table",
+      "memories_fts_data",
+      "memories_fts_data",
+      "CREATE TABLE 'memories_fts_data'(id INTEGER PRIMARY KEY, block BLOB)"
+    ],
+    [
+      "table",
+      "memories_fts_docsize",
+      "memories_fts_docsize",
+      "CREATE TABLE 'memories_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"
+    ],
+    [
+      "table",
+      "memories_fts_idx",
+      "memories_fts_idx",
+      "CREATE TABLE 'memories_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+    ],
+    [
+      "table",
+      "memory_provenance",
+      "memory_provenance",
+      "CREATE TABLE memory_provenance (\n    memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,\n    source_memory_id INTEGER NOT NULL,\n    source_placement_kind TEXT NOT NULL CHECK (source_placement_kind IN ('repository', 'domain', 'universal')),\n    source_repository_id TEXT,\n    source_domain_id TEXT,\n    action TEXT NOT NULL,\n    operation_id TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    applicability_note TEXT,\n    CHECK (\n        (source_placement_kind = 'repository' AND source_repository_id IS NOT NULL AND source_domain_id IS NULL)\n        OR (source_placement_kind = 'domain' AND source_repository_id IS NULL AND source_domain_id IS NOT NULL)\n        OR (source_placement_kind = 'universal' AND source_repository_id IS NULL AND source_domain_id IS NULL)\n    )\n)"
+    ],
+    [
+      "table",
+      "operation_ledger",
+      "operation_ledger",
+      "CREATE TABLE operation_ledger (\n    operation_id TEXT PRIMARY KEY,\n    repository_id TEXT NOT NULL,\n    request_fingerprint TEXT NOT NULL,\n    mutation TEXT NOT NULL,\n    result_json TEXT NOT NULL,\n    created_at TEXT NOT NULL\n)"
+    ],
+    [
+      "table",
+      "repository_domain_attachments",
+      "repository_domain_attachments",
+      "CREATE TABLE repository_domain_attachments (\n    repository_id TEXT NOT NULL,\n    domain_id TEXT NOT NULL REFERENCES domains(domain_id) ON DELETE RESTRICT,\n    position INTEGER NOT NULL CHECK (position >= 0),\n    PRIMARY KEY (repository_id, domain_id),\n    UNIQUE (repository_id, position)\n)"
+    ],
+    [
+      "table",
+      "repository_identities",
+      "repository_identities",
+      "CREATE TABLE repository_identities (\n    repository_id TEXT PRIMARY KEY,\n    display_name TEXT NOT NULL,\n    name_source TEXT NOT NULL,\n    origin TEXT NOT NULL,\n    normalized_remote TEXT,\n    recorded_at TEXT NOT NULL\n)"
+    ],
+    [
+      "table",
+      "repository_locations",
+      "repository_locations",
+      "CREATE TABLE repository_locations (\n    repository_id TEXT NOT NULL,\n    canonical_path TEXT NOT NULL,\n    observed_at TEXT NOT NULL,\n    source TEXT NOT NULL,\n    PRIMARY KEY (repository_id, canonical_path)\n)"
+    ],
+    [
+      "table",
+      "repository_metadata",
+      "repository_metadata",
+      "CREATE TABLE repository_metadata (\n    repository_id TEXT PRIMARY KEY NOT NULL,\n    display_name TEXT,\n    canonical_path TEXT,\n    identity_source TEXT,\n    last_seen TEXT NOT NULL,\n    last_seen_ms INTEGER NOT NULL\n)"
+    ],
+    [
+      "table",
+      "schema_metadata",
+      "schema_metadata",
+      "CREATE TABLE schema_metadata (\n    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),\n    major INTEGER NOT NULL CHECK (major >= 1),\n    minor INTEGER NOT NULL CHECK (minor >= 0)\n)"
+    ],
+    [
+      "trigger",
+      "memories_ad",
+      "memories",
+      "CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN\n    INSERT INTO memories_fts(memories_fts, rowid, content, tags)\n    VALUES ('delete', old.id, old.content, old.tags);\nEND"
+    ],
+    [
+      "trigger",
+      "memories_ai",
+      "memories",
+      "CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN\n    INSERT INTO memories_fts(rowid, content, tags) VALUES (new.id, new.content, new.tags);\nEND"
+    ],
+    [
+      "trigger",
+      "memories_au",
+      "memories",
+      "CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN\n    INSERT INTO memories_fts(memories_fts, rowid, content, tags)\n    VALUES ('delete', old.id, old.content, old.tags);\n    INSERT INTO memories_fts(rowid, content, tags) VALUES (new.id, new.content, new.tags);\nEND"
+    ]
+  ],
+  "version": [
+    [
+      1,
+      2,
+      3
+    ]
+  ],
+  "memories": [],
+  "domains": [],
+  "attachments": [],
+  "provenance": [],
+  "ledger": [],
+  "activity": [],
+  "identities": [],
+  "locations": [],
+  "legacy_hints": [],
+  "fts_trial": [],
+  "fts_pending": [],
+  "fts_alias": [],
+  "integrity": "ok",
+  "foreign_key_violations": 0
+}
