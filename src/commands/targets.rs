@@ -33,6 +33,10 @@ pub(super) fn resolve(command: &crate::Command, options: &crate::Cli) -> Result<
                         command: crate::ScopeCommand::Resolve
                     } | crate::Command::Status { read_only: true }
                         | crate::Command::Activity { .. }
+                        | crate::Command::Capture { .. }
+                        | crate::Command::History { .. }
+                        | crate::Command::Operation { .. }
+                        | crate::Command::Forget { preview: true, .. }
                 );
                 let resolved = if pure || !implicit {
                     scope::resolve_readonly(&path)?

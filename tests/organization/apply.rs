@@ -30,6 +30,72 @@ fn keep_only_marks_and_refine_preserves_survivor_metadata() {
 }
 
 #[test]
+fn organization_refine_and_merge_use_revision_states_instead_of_bypassing_history() {
+    let (_directory, path, connection) = database();
+    insert(&connection, "revision survivor");
+    insert(&connection, "revision source");
+    let survivor = snapshot(&path, 1);
+    let source = snapshot(&path, 2);
+
+    let refined = invoke(
+        &path,
+        "apply",
+        &json!({"mode":"pending","group":{"action":"refine","expected":survivor,"content":"refined revision"},"dependencies":[]}),
+    );
+    assert_eq!(refined["outcome"], "committed");
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT count(*) FROM memory_revisions WHERE memory_id=1",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+
+    let survivor = snapshot(&path, 1);
+    let merged = invoke(
+        &path,
+        "apply",
+        &json!({"mode":"all","group":{"action":"merge","survivor":survivor,"sources":[source],"content":"merged revision"},"dependencies":[]}),
+    );
+    assert_eq!(merged["outcome"], "committed");
+    assert_eq!(connection.query_row("SELECT state FROM memory_revisions WHERE memory_id=2 ORDER BY revision DESC LIMIT 1", [], |row| row.get::<_, String>(0)).unwrap(), "superseded");
+    assert!(
+        connection
+            .query_row("SELECT count(*) FROM memories WHERE id=2", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap()
+            == 1
+    );
+}
+
+#[test]
+fn keep_rejects_a_snapshot_from_before_lifecycle_change() {
+    let (_directory, path, connection) = database();
+    let id = insert(&connection, "review after snapshot");
+    let original = snapshot(&path, id);
+    memocap::revision::revise(
+        &connection,
+        &memocap::revision::RevisionRequest::mark_review(
+            id,
+            memocap::scope::PlacementId::Universal,
+            1,
+            "review-before-keep",
+        ),
+    )
+    .unwrap();
+    // Revision is part of the snapshot even if the legacy columns are identical.
+    connection
+        .execute("UPDATE memories SET updated_at='updated' WHERE id=?1", [id])
+        .unwrap();
+    let receipt = apply(&path, json!({"action":"keep","expected":original}));
+    assert_eq!(receipt["error"]["code"], "snapshot_conflict", "{receipt}");
+    assert!(snapshot(&path, id)["organized_at"].is_null());
+}
+
+#[test]
 fn stale_participant_or_dependency_rejects_whole_group() {
     for mutation in ["UPDATE memories SET tags='changed' WHERE id=1", "UPDATE memories SET content='changed reference' WHERE id=2", "INSERT INTO memory_provenance VALUES(1,8,'universal',NULL,NULL,'copy','op','created',NULL)"] {
         let (_directory, path, connection) = database();
@@ -102,13 +168,13 @@ fn organized_dependency_in_other_placement_remains_readonly_in_pending_mode() {
 }
 
 #[test]
-fn merge_failure_rolls_back_content_mark_deletions_provenance_and_fts() {
+fn merge_failure_rolls_back_content_mark_revisions_provenance_and_fts() {
     let (_directory, path, connection) = database();
     for text in ["original survivor", "first source", "failure source"] {
         insert(&connection, text);
     }
     connection.execute_batch("INSERT INTO memory_provenance VALUES(2,8,'universal',NULL,NULL,'copy','op','created',NULL);
-        CREATE TRIGGER fail_merge BEFORE DELETE ON memories WHEN old.id=3 BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+        CREATE TRIGGER fail_merge BEFORE INSERT ON memory_revisions WHEN new.memory_id=3 BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     let originals: Vec<_> = (1..=3).map(|id| snapshot(&path, id)).collect();
     let receipt = apply(
         &path,
@@ -149,7 +215,7 @@ fn sqlite_automatic_rollback_is_reported_as_confirmed_rollback() {
     let (_directory, path, connection) = database();
     insert(&connection, "survivor");
     insert(&connection, "source");
-    connection.execute_batch("CREATE TRIGGER fail_merge BEFORE DELETE ON memories BEGIN SELECT RAISE(ROLLBACK,'injected rollback'); END;").unwrap();
+    connection.execute_batch("CREATE TRIGGER fail_merge BEFORE INSERT ON memory_revisions WHEN new.memory_id=2 BEGIN SELECT RAISE(ROLLBACK,'injected rollback'); END;").unwrap();
     let survivor = snapshot(&path, 1);
     let source = snapshot(&path, 2);
 
@@ -164,7 +230,7 @@ fn sqlite_automatic_rollback_is_reported_as_confirmed_rollback() {
 }
 
 #[test]
-fn merge_preserves_survivor_extensions_and_delete_cascades_provenance() {
+fn merge_preserves_survivor_extensions_and_source_provenance() {
     let (_directory, path, connection) = database();
     for text in ["survivor", "source"] {
         insert(&connection, text);
@@ -179,12 +245,19 @@ fn merge_preserves_survivor_extensions_and_delete_cascades_provenance() {
         json!({"action":"merge","survivor":survivor,"sources":[source],"content":"merged exact"}),
     );
     assert_eq!(receipt["outcome"], "committed");
-    assert_eq!(
-        receipt["organization"]["deleted"],
-        json!([{"id":2,"placement":"universal"}])
-    );
+    assert_eq!(receipt["organization"]["deleted"], json!([]));
     assert_eq!(snapshot(&path, 1)["provenance"], survivor["provenance"]);
-    assert!(snapshot(&path, 2).is_null());
+    assert_eq!(snapshot(&path, 2)["provenance"], source["provenance"]);
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT state FROM memory_revisions WHERE memory_id=2 AND revision=2",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "superseded"
+    );
     assert_eq!(
         connection
             .query_row("SELECT extra FROM memories WHERE id=1", [], |row| row
@@ -197,7 +270,7 @@ fn merge_preserves_survivor_extensions_and_delete_cascades_provenance() {
             .query_row("SELECT count(*) FROM memory_provenance", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
 }
 

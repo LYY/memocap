@@ -20,7 +20,13 @@ pub fn insert(connection: &Connection, content: &str) -> i64 {
             [content],
         )
         .unwrap();
-    connection.last_insert_rowid()
+    let id = connection.last_insert_rowid();
+    connection.execute(
+        "INSERT INTO memory_revisions(memory_id,revision,content,kind,tags,topic_key,placement_kind,origin,state,reason,created_at,updated_at)
+         SELECT id,1,content,kind,tags,topic_key,placement_kind,'legacy_baseline','active','legacy_baseline',created_at,updated_at FROM memories WHERE id=?1",
+        [id],
+    ).unwrap();
+    id
 }
 
 pub fn command(path: &Path) -> Command {

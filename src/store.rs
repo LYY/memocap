@@ -21,7 +21,6 @@ pub use transfers::{
     copy_move, copy_move_observed, operation_status, replay_copy_move, CopyMoveAction,
     CopyMoveInput, CopyMoveRequest, CopyMoveResult,
 };
-pub(crate) use visible::listed_memories_page;
 pub(crate) use visible::{budget_targeted_memories, budget_targeted_memories_strict};
 pub use visible::{
     list_inventory, merge_recalled, recall_discovery, recall_targets, recall_visible,
@@ -30,6 +29,7 @@ pub use visible::{
     RecallTarget, ShadowCause, TargetRecall, TargetedMemory, Visibility, VisibleSource,
     VisibleStackStatus,
 };
+pub(crate) use visible::{listed_memories, listed_memories_page, memory_in_state, CURRENT_STATE};
 
 pub const DEFAULT_RECALL_LIMIT: usize = 3;
 
@@ -149,7 +149,7 @@ pub fn remember_at(
     options: RememberOptions<'_>,
 ) -> Result<i64> {
     if !connection.is_autocommit() {
-        return remember_in_transaction(connection, placement, content, kind, tags, options);
+        return remember_in_transaction(connection, placement, content, kind, tags, options, None);
     }
     remember_with_descriptor(connection, placement, content, kind, tags, options, None)
 }
@@ -165,7 +165,7 @@ pub fn remember_with_descriptor(
 ) -> Result<i64> {
     let transaction =
         rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
-    let id = remember_in_transaction(&transaction, placement, content, kind, tags, options)?;
+    let id = remember_in_transaction(&transaction, placement, content, kind, tags, options, None)?;
     if let (PlacementId::Repository(repository), Some(descriptor)) = (placement, descriptor) {
         crate::repository::record_identity(&transaction, repository, descriptor)?;
     }
@@ -173,13 +173,14 @@ pub fn remember_with_descriptor(
     Ok(id)
 }
 
-fn remember_in_transaction(
+pub(crate) fn remember_in_transaction(
     connection: &Connection,
     placement: &PlacementId,
     content: &str,
     kind: &str,
     tags: &str,
     options: RememberOptions<'_>,
+    operation_id: Option<&str>,
 ) -> Result<i64> {
     let content = content.trim();
     if content.is_empty() {
@@ -207,29 +208,7 @@ fn remember_in_transaction(
     let (placement_kind, repository_id, domain_id) = placement_parts(placement);
     let scope = legacy_scope(placement);
     if let Some(id) = options.overwrite_id {
-        let updated = connection.execute(
-            "UPDATE memories
-             SET content = ?1, kind = ?2, tags = ?3, topic_key = COALESCE(?4, topic_key), updated_at = ?5
-             WHERE id = ?6
-               AND placement_kind = ?7
-               AND repository_id IS ?8
-               AND domain_id IS ?9",
-            params![
-                content,
-                kind,
-                tags,
-                topic_key.as_deref(),
-                stamp,
-                id,
-                placement_kind,
-                repository_id,
-                domain_id,
-            ],
-        )?;
-        if updated == 0 {
-            anyhow::bail!("memory #{id} not found");
-        }
-        return Ok(id);
+        anyhow::bail!("remember only inserts; use revise for memory #{id}");
     }
     if !options.force {
         let hits = recall_at(
@@ -244,11 +223,12 @@ fn remember_in_transaction(
             return Err(SimilarMemories { candidates: hits }.into());
         }
     }
-    connection.execute(
+    let id = crate::revision::forget::next_memory_id(connection)?;
+    anyhow::ensure!(connection.execute(
         "INSERT INTO memories (
-             content, kind, tags, created_at, updated_at, scope, topic_key, placement_kind, repository_id, domain_id
+             id, content, kind, tags, created_at, updated_at, scope, topic_key, placement_kind, repository_id, domain_id
          )
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9)",
+         VALUES (?10, ?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             content,
             kind,
@@ -259,9 +239,23 @@ fn remember_in_transaction(
             placement_kind,
             repository_id,
             domain_id,
+            id,
         ],
+    )? == 1, "memory was not inserted");
+    crate::revision::register_insert(
+        connection,
+        crate::revision::InsertRevision {
+            memory_id: id,
+            placement,
+            content,
+            kind,
+            tags,
+            topic_key: topic_key.as_deref().unwrap_or(""),
+            created_at: &stamp,
+            operation_id,
+        },
     )?;
-    Ok(connection.last_insert_rowid())
+    Ok(id)
 }
 
 pub fn recall(
@@ -293,37 +287,24 @@ pub fn recall_scoped(
     if prepared.is_empty() {
         return Ok(Vec::new());
     }
-    let kind_filter = kind.map(str::trim).filter(|value| !value.is_empty());
+    let kind = kind.map(str::trim).unwrap_or("");
     let limit = sqlite_limit(limit)?;
-    let mut statement = connection.prepare(
-        "SELECT m.id, m.content, m.kind, m.tags, m.created_at, m.updated_at, m.scope, m.topic_key,
-                m.placement_kind, m.repository_id, m.domain_id
-         FROM memories_fts f
-         JOIN memories m ON m.id = f.rowid
-         WHERE memories_fts MATCH ?1
-           AND (m.scope = ?2 OR (?2 <> 'global' AND m.scope = 'global'))
-           AND (?4 = '' OR m.kind = ?4)
-           AND (
-               m.scope = ?2
-               OR m.topic_key = ''
-               OR NOT EXISTS (
-                   SELECT 1
-                   FROM memories scoped_topic
-                   WHERE scoped_topic.scope = ?2
-                     AND scoped_topic.topic_key = m.topic_key
-                     AND scoped_topic.topic_key <> ''
-               )
-           )
-         ORDER BY CASE WHEN m.scope = ?2 THEN 0 ELSE 1 END, bm25(memories_fts), m.created_at DESC, m.id DESC
-         LIMIT ?3",
+    let corpus = visible::corpus::LexicalCorpus::active(
+        connection,
+        "(m.placement_kind = 'universal'
+           OR (m.placement_kind = 'repository' AND m.repository_id = ?1))
+         AND (?2 = '' OR m.kind = ?2)
+         AND (m.placement_kind = 'repository' OR m.topic_key = '' OR NOT EXISTS (
+             SELECT 1 FROM memories scoped_topic
+             WHERE scoped_topic.placement_kind = 'repository'
+               AND scoped_topic.repository_id = ?1
+               AND scoped_topic.topic_key = m.topic_key
+               AND (SELECT state FROM memory_revisions WHERE memory_id=scoped_topic.id
+                    ORDER BY revision DESC LIMIT 1) = 'active'
+         ))",
+        params![scope.as_str(), kind],
     )?;
-    let rows = statement.query_map(
-        params![prepared, scope.as_str(), limit, kind_filter.unwrap_or("")],
-        memory_from_row,
-    )?;
-    let memories = rows
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(anyhow::Error::from)?;
+    let memories = corpus.ranked(&prepared, limit, Some(scope.as_str()))?;
     Ok(take_char_budget(memories, max_chars))
 }
 
@@ -339,37 +320,40 @@ pub fn recall_at(
     if prepared.is_empty() {
         return Ok(Vec::new());
     }
-    let kind_filter = kind.map(str::trim).filter(|value| !value.is_empty());
+    let kind = kind.map(str::trim).unwrap_or("");
     let limit = sqlite_limit(limit)?;
+    let corpus = visible::corpus::LexicalCorpus::active_at(connection, placement, kind)?;
+    let memories = corpus.ranked(&prepared, limit, None)?;
+    Ok(take_char_budget(memories, max_chars))
+}
+
+pub(crate) fn exact_active_facts(
+    connection: &Connection,
+    placement: &PlacementId,
+    content: &str,
+    kind: &str,
+    topic: &str,
+) -> Result<Vec<i64>> {
     let (placement_kind, repository_id, domain_id) = placement_parts(placement);
     let mut statement = connection.prepare(
-        "SELECT m.id, m.content, m.kind, m.tags, m.created_at, m.updated_at, m.scope, m.topic_key,
-                m.placement_kind, m.repository_id, m.domain_id
-         FROM memories_fts f
-         JOIN memories m ON m.id = f.rowid
-         WHERE memories_fts MATCH ?1
-           AND m.placement_kind = ?2
-           AND m.repository_id IS ?3
-           AND m.domain_id IS ?4
-           AND (?6 = '' OR m.kind = ?6)
-         ORDER BY bm25(memories_fts), m.created_at DESC, m.id DESC
-         LIMIT ?5",
+        "SELECT m.id FROM memories m
+         WHERE m.placement_kind=?1 AND m.repository_id IS ?2 AND m.domain_id IS ?3
+           AND m.content=?4 AND m.kind=?5 AND m.topic_key=?6
+           AND (SELECT state FROM memory_revisions WHERE memory_id=m.id ORDER BY revision DESC LIMIT 1)='active'
+         ORDER BY m.id",
     )?;
     let rows = statement.query_map(
         params![
-            prepared,
             placement_kind,
             repository_id,
             domain_id,
-            limit,
-            kind_filter.unwrap_or(""),
+            content,
+            kind,
+            topic
         ],
-        memory_from_row,
+        |row| row.get(0),
     )?;
-    let memories = rows
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(anyhow::Error::from)?;
-    Ok(take_char_budget(memories, max_chars))
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn list(connection: &Connection, limit: usize) -> Result<Vec<Memory>> {
@@ -378,14 +362,14 @@ pub fn list(connection: &Connection, limit: usize) -> Result<Vec<Memory>> {
 
 pub fn list_scoped(connection: &Connection, scope: &ScopeId, limit: usize) -> Result<Vec<Memory>> {
     let limit = sqlite_limit(limit)?;
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare(&format!(
         "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
                 placement_kind, repository_id, domain_id
-         FROM memories
-         WHERE scope = ?1 OR (?1 <> 'global' AND scope = 'global')
+         FROM memories m
+         WHERE (scope = ?1 OR (?1 <> 'global' AND scope = 'global')) AND {CURRENT_STATE} = 'active'
          ORDER BY CASE WHEN scope = ?1 THEN 0 ELSE 1 END, created_at DESC, id DESC
          LIMIT ?2",
-    )?;
+    ))?;
     let rows = statement.query_map(params![scope.as_str(), limit], memory_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
@@ -398,16 +382,17 @@ pub fn list_at(
 ) -> Result<Vec<Memory>> {
     let limit = sqlite_limit(limit)?;
     let (placement_kind, repository_id, domain_id) = placement_parts(placement);
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare(&format!(
         "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
                 placement_kind, repository_id, domain_id
-         FROM memories
+         FROM memories m
          WHERE placement_kind = ?1
            AND repository_id IS ?2
            AND domain_id IS ?3
+           AND {CURRENT_STATE} = 'active'
          ORDER BY created_at DESC, id DESC
          LIMIT ?4",
-    )?;
+    ))?;
     let rows = statement.query_map(
         params![placement_kind, repository_id, domain_id, limit],
         memory_from_row,
@@ -420,23 +405,12 @@ pub fn forget(connection: &Connection, id: i64) -> Result<bool> {
     forget_scoped(connection, &ScopeId::global(), id)
 }
 
-pub fn forget_scoped(connection: &Connection, scope: &ScopeId, id: i64) -> Result<bool> {
-    Ok(connection.execute(
-        "DELETE FROM memories WHERE id = ?1 AND scope = ?2",
-        params![id, scope.as_str()],
-    )? > 0)
+pub fn forget_scoped(_connection: &Connection, _scope: &ScopeId, _id: i64) -> Result<bool> {
+    anyhow::bail!("permanent deletion requires forget preview and confirmation")
 }
 
-pub fn forget_at(connection: &Connection, placement: &PlacementId, id: i64) -> Result<bool> {
-    let (placement_kind, repository_id, domain_id) = placement_parts(placement);
-    Ok(connection.execute(
-        "DELETE FROM memories
-         WHERE id = ?1
-           AND placement_kind = ?2
-           AND repository_id IS ?3
-           AND domain_id IS ?4",
-        params![id, placement_kind, repository_id, domain_id],
-    )? > 0)
+pub fn forget_at(_connection: &Connection, _placement: &PlacementId, _id: i64) -> Result<bool> {
+    anyhow::bail!("permanent deletion requires forget preview and confirmation")
 }
 
 pub fn count(connection: &Connection) -> Result<i64> {

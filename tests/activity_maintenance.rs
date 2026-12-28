@@ -149,7 +149,7 @@ fn cli_reads_trusted_maintenance_records_without_changing_memory_or_schema() {
     let after = cli(&fixture, &read_args);
     assert_eq!(after["results"], before["results"]);
     let status = cli(&fixture, &["status", "--read-only", "--json"]);
-    assert_eq!(status["inspection"]["schema_version"], "2.3");
+    assert_eq!(status["inspection"]["schema_version"], "2.4");
     assert_eq!(status["inspection"], schema_before["inspection"]);
     let writes = cli(
         &fixture,

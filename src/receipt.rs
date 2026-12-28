@@ -46,6 +46,8 @@ pub struct MemoryResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applicability: Option<Applicability>,
     pub shadowed_by: Option<store::ShadowCause>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<crate::revision::ReadMetadata>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +69,7 @@ impl MemoryResult {
             applicable_repositories: repositories,
             applicability: None,
             shadowed_by,
+            revision: None,
         }
     }
 }
@@ -143,6 +146,22 @@ pub struct Receipt {
     pub outcome: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization: Option<crate::organization::Output>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_result: Option<crate::revision::RevisionReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutation_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revisions: Option<Vec<crate::revision::Version>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forget_preview: Option<crate::revision::forget::ForgetPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<crate::candidate::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<crate::candidate::Listing>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_rejection: Option<crate::candidate::Rejection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_stats: Option<crate::candidate::Stats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,6 +223,14 @@ impl Receipt {
             recovery: None,
             outcome: None,
             organization: None,
+            revision_result: None,
+            mutation_code: None,
+            revisions: None,
+            forget_preview: None,
+            candidate: None,
+            candidates: None,
+            candidate_rejection: None,
+            candidate_stats: None,
         }
     }
 

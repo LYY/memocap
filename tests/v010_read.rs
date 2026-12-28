@@ -2,8 +2,9 @@ use std::{path::Path, process::Command};
 
 use memocap::{
     discovery::Discovery,
+    revision::{self, LifecycleState, RevisionRequest},
     scope::{PlacementId, RepositoryId},
-    store,
+    store::{self, MatchMode, RecallOptions},
     workbench_read::{ReadErrorCode, WorkbenchRead},
 };
 use rusqlite::{types::Value, Connection, OpenFlags};
@@ -66,10 +67,8 @@ fn repository(hex: char) -> RepositoryId {
 fn historical_schema_requires_upgrade_for_every_workbench_read_without_writes() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("historical.db");
+    std::fs::write(&path, include_bytes!("fixtures/v011/empty.sqlite")).unwrap();
     let connection = Connection::open(&path).unwrap();
-    connection
-        .execute_batch(include_str!("fixtures/schema-2.2.sql"))
-        .unwrap();
     connection.execute_batch("INSERT INTO memories(id,content,created_at,updated_at) VALUES(41,'historical telescope','before','before');
         INSERT INTO memory_provenance VALUES(41,7,'universal',NULL,NULL,'copy','historical-operation','before','note');
         INSERT INTO activity_events VALUES(901,'historical-operation','recall','read',0,'before','{}');").unwrap();
@@ -120,7 +119,7 @@ fn database_errors_are_independent_of_diagnostic_words_in_paths() {
     assert_eq!(read_codes(&path), [Err(ReadErrorCode::Corrupt); 4]);
     let path = root.path().join("schema.db");
     let c = store::open(&path).unwrap();
-    c.execute_batch("UPDATE schema_metadata SET minor=4")
+    c.execute_batch("UPDATE schema_metadata SET minor=5")
         .unwrap();
     assert_eq!(read_codes(&path), [Err(ReadErrorCode::FutureSchema); 4]);
     c.execute_batch("UPDATE schema_metadata SET minor='bad'")
@@ -199,6 +198,14 @@ fn same_fixture_cli_parity_and_all_table_readonly_snapshot() {
         INSERT INTO memories(id,content,kind,created_at,updated_at,placement_kind,domain_id) VALUES(41,'telescope telescope telescope','decision','before','same','domain','optics');
         INSERT INTO memories(id,content,kind,created_at,updated_at) VALUES(42,'telescope universal','context','before','same');
         INSERT INTO activity_events VALUES(901,'fixture-operation','recall','read',0,'before','{}');").unwrap();
+    for id in [41_i64, 42] {
+        connection.execute(
+            "INSERT INTO memory_revisions(memory_id,revision,content,kind,tags,topic_key,placement_kind,domain_id,origin,state,reason,created_at,updated_at)
+             SELECT id,1,content,kind,tags,topic_key,placement_kind,domain_id,'legacy_baseline','active','legacy_baseline',created_at,updated_at
+             FROM memories WHERE id=?1",
+            [id],
+        ).unwrap();
+    }
     connection
         .execute(
             "INSERT INTO repository_domain_attachments VALUES(?1,'attached',0)",
@@ -226,6 +233,12 @@ fn same_fixture_cli_parity_and_all_table_readonly_snapshot() {
     connection.execute("INSERT INTO operation_ledger VALUES('fixture-operation',?1,'fingerprint','copy','{}','before')",[placement]).unwrap();
     for (id, body) in [(high, long_body.as_str()), (high + 1, "telescope short")] {
         connection.execute("INSERT INTO memories(id,content,kind,created_at,updated_at,scope,placement_kind,repository_id) VALUES(?1,?2,'context','before','same',?3,'repository',?3)", rusqlite::params![id,body,placement]).unwrap();
+        connection.execute(
+            "INSERT INTO memory_revisions(memory_id,revision,content,kind,tags,topic_key,placement_kind,repository_id,origin,state,reason,created_at,updated_at)
+             SELECT id,1,content,kind,tags,topic_key,placement_kind,repository_id,'legacy_baseline','active','legacy_baseline',created_at,updated_at
+             FROM memories WHERE id=?1",
+            [id],
+        ).unwrap();
     }
     connection.execute("INSERT INTO memory_provenance VALUES(?1,?2,'repository',?3,NULL,'copy','fixture-operation','before','note')", rusqlite::params![high+1, high, placement]).unwrap();
     connection
@@ -373,6 +386,213 @@ fn read_inventory_detail_and_paging_use_exact_placement() {
     assert_eq!(detail.memory.content, "第一条包含搜索词的记忆");
     assert!(read.detail(other_id, repository.as_str()).is_err());
     assert!(read.detail(id, "universal").is_err());
+}
+
+#[test]
+fn explicit_lifecycle_views_are_readonly_and_provenance_requires_an_active_in_scope_source() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("memory.db");
+    let c = store::open(&path).unwrap();
+    let destination = repository('a');
+    let origin = repository('b');
+    let save = |repository: &RepositoryId, body| {
+        store::remember(&c, body, "context", "", repository.as_str(), true, None).unwrap()
+    };
+    let source = save(&origin, "retired evidence");
+    let active_source = save(&origin, "active evidence");
+    let copy_of_retired = save(&destination, "telescope with retired source");
+    let copy_of_active = save(&destination, "telescope with active source");
+    let pending = save(&destination, "telescope pending review");
+    for (copy, related) in [(copy_of_retired, source), (copy_of_active, active_source)] {
+        c.execute(
+            "INSERT INTO memory_provenance VALUES (?1,?2,'repository',?3,NULL,'copy','synthetic-copy','before','evidence note')",
+            rusqlite::params![copy, related, origin.as_str()],
+        )
+        .unwrap();
+    }
+    revision::revise(
+        &c,
+        &RevisionRequest::archive(
+            source,
+            PlacementId::Repository(origin.clone()),
+            1,
+            "archive-source",
+        ),
+    )
+    .unwrap();
+    revision::revise(
+        &c,
+        &RevisionRequest::mark_review(
+            pending,
+            PlacementId::Repository(destination.clone()),
+            1,
+            "review-destination",
+        ),
+    )
+    .unwrap();
+    drop(c);
+
+    let before = snapshot(&path);
+    let read = WorkbenchRead::new(&path);
+    let destination_str = destination.as_str();
+    let review = read
+        .list_by_state(
+            destination_str,
+            None,
+            LifecycleState::NeedsReview,
+            Some(1),
+            0,
+        )
+        .unwrap();
+    assert_eq!(review.items.len(), 1);
+    assert_eq!(review.items[0].id, pending.to_string());
+    assert!(!review.has_more);
+    let detail = read
+        .detail_by_state(pending, destination_str, LifecycleState::NeedsReview)
+        .unwrap();
+    assert_eq!(detail.memory.content, "telescope pending review");
+    assert_eq!(detail.state, LifecycleState::NeedsReview);
+    assert_eq!(
+        detail.applicability,
+        memocap::receipt::Applicability::Unknown
+    );
+    assert!(read.detail(source, origin.as_str()).is_err());
+    assert_eq!(
+        read.detail_by_state(source, origin.as_str(), LifecycleState::Archived)
+            .unwrap()
+            .memory
+            .content,
+        "retired evidence"
+    );
+    assert!(read
+        .detail(copy_of_active, destination_str)
+        .unwrap()
+        .provenance
+        .is_none());
+
+    let discovery = Discovery::Origins {
+        placements: vec![PlacementId::Repository(destination)]
+            .try_into()
+            .unwrap(),
+    };
+    let selected = read
+        .search("telescope", discovery, None, None, None, None)
+        .unwrap();
+    assert_eq!(selected.matched_count, 2);
+    assert!(selected.results.iter().all(|row| row.provenance.is_none()));
+    let library = read
+        .search("telescope", Discovery::Library, None, None, None, None)
+        .unwrap();
+    assert_eq!(library.matched_ids, selected.matched_ids);
+    let active_copy = library
+        .results
+        .iter()
+        .find(|r| r.memory.id == copy_of_active.to_string())
+        .unwrap();
+    assert_eq!(
+        active_copy.provenance.as_ref().unwrap()["source_memory_id"],
+        active_source.to_string()
+    );
+    let retired_copy = library
+        .results
+        .iter()
+        .find(|r| r.memory.id == copy_of_retired.to_string())
+        .unwrap();
+    assert!(retired_copy.provenance.is_none());
+    assert_eq!(snapshot(&path), before);
+}
+
+#[test]
+fn scoped_rank_preserves_native_fts_phrases_tags_and_ties_on_a_query_only_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("memory.db");
+    let c = store::open(&path).unwrap();
+    let seed = |body: &str, tags: &str| {
+        store::remember(&c, body, "note", tags, "global", true, None).unwrap()
+    };
+    let first_tie = seed("orbit/path", "");
+    let second_tie = seed("orbit/path", "");
+    let in_tags = seed("look here", "ORBIT/path");
+    let in_both = seed("orbit/path orbit/path", "orbit/path");
+    seed("path orbit", "");
+    seed("orbit elsewhere path", "");
+    seed("synthetic filler", "");
+    c.execute("UPDATE memories SET created_at='same timestamp'", [])
+        .unwrap();
+    let expected = c
+        .prepare(
+            "SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?1
+             ORDER BY bm25(memories_fts), rowid DESC",
+        )
+        .unwrap()
+        .query_map([r#""orbit/path""#], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(expected, [in_both, second_tie, first_tie, in_tags]);
+    drop(c);
+
+    let before = snapshot(&path);
+    let c = store::open_strict_readonly(&path, std::time::Duration::from_secs(5)).unwrap();
+    c.execute_batch("PRAGMA query_only = ON;").unwrap();
+    let options = RecallOptions {
+        query: "orbit/path",
+        kind: Some("note"),
+        match_mode: MatchMode::All,
+        limit: 20,
+        max_chars: None,
+    };
+    let placement = PlacementId::Universal;
+    let discovery = Discovery::Origins {
+        placements: vec![placement.clone()].try_into().unwrap(),
+    };
+    let matches = store::recall_discovery(&c, &discovery, options).unwrap();
+    assert_eq!(
+        matches.iter().map(|m| m.memory.id).collect::<Vec<_>>(),
+        expected
+    );
+    for memories in [
+        store::recall(&c, options.query, options.limit, options.kind, None).unwrap(),
+        store::recall_at(
+            &c,
+            &placement,
+            options.query,
+            options.limit,
+            options.kind,
+            None,
+        )
+        .unwrap(),
+        store::recall_visible_with_options(&c, &[store::single_visible_source(placement)], options)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.memory)
+            .collect(),
+    ] {
+        assert_eq!(
+            memories,
+            matches.iter().map(|m| m.memory.clone()).collect::<Vec<_>>()
+        );
+    }
+    assert!(!c.is_autocommit());
+    assert!(c
+        .query_row("PRAGMA query_only", [], |row| row.get::<_, bool>(0))
+        .unwrap());
+    assert!(rows(&c, "SELECT name FROM sqlite_temp_schema").is_empty());
+    drop(c);
+
+    let read = WorkbenchRead::new(&path);
+    let searched = read
+        .search(options.query, discovery, None, options.kind, Some(2), None)
+        .unwrap();
+    let ids = expected.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(searched.matched_ids, ids);
+    assert_eq!(searched.returned_ids, &ids[..2]);
+    assert_eq!(searched.results[0].memory.content, "orbit/path orbit/path");
+    assert_eq!(
+        read.detail(in_both, "universal").unwrap().memory.tags,
+        "orbit/path"
+    );
+    assert_eq!(snapshot(&path), before);
 }
 
 #[test]
@@ -534,7 +754,7 @@ fn metadata_only_prior_version_with_invalid_ddl_is_corrupt() {
     connection
         .execute_batch(
             "ALTER TABLE activity_events ADD COLUMN unsupported TEXT;
-             UPDATE schema_metadata SET minor=2;",
+             UPDATE schema_metadata SET minor=3;",
         )
         .unwrap();
     drop(connection);
@@ -561,6 +781,12 @@ fn high_sqlite_ids_are_decimal_strings_and_schema_failures_are_distinct() {
             ],
         )
         .unwrap();
+    connection.execute(
+        "INSERT INTO memory_revisions(memory_id,revision,content,kind,tags,topic_key,placement_kind,repository_id,origin,state,reason,created_at,updated_at)
+         SELECT id,1,content,kind,tags,topic_key,placement_kind,repository_id,'legacy_baseline','active','legacy_baseline',created_at,updated_at
+         FROM memories WHERE id=?1",
+        [high],
+    ).unwrap();
     drop(connection);
 
     let read = WorkbenchRead::new(&path);

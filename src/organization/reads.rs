@@ -7,7 +7,7 @@ use anyhow::{bail, Context};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
 
-const SNAPSHOT_COLUMNS: &str = "id,placement_kind,repository_id,domain_id,scope,content,kind,tags,topic_key,created_at,updated_at,organized_at";
+const SNAPSHOT_COLUMNS: &str = "id,placement_kind,repository_id,domain_id,scope,content,kind,tags,topic_key,created_at,updated_at,organized_at,(SELECT MAX(revision) FROM memory_revisions WHERE memory_id=memories.id)";
 
 pub fn page(database: &Path, request: &PageRequest) -> Result<Page> {
     request
@@ -140,6 +140,7 @@ fn snapshot_row(connection: &Connection, row: &Row<'_>) -> anyhow::Result<Snapsh
         .context("read stored provenance")?;
     Ok(Snapshot {
         id,
+        revision: row.get(12)?,
         placement,
         scope: row.get(4)?,
         content: row.get(5)?,

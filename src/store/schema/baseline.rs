@@ -98,3 +98,67 @@ CREATE TABLE repository_metadata (
     last_seen TEXT NOT NULL,
     last_seen_ms INTEGER NOT NULL
 );";
+
+pub(super) const V24: &str = "
+CREATE TABLE memory_revisions (
+    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    summary TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    topic_key TEXT NOT NULL,
+    placement_kind TEXT NOT NULL CHECK (placement_kind IN ('repository','domain','universal')),
+    repository_id TEXT,
+    domain_id TEXT REFERENCES domains(domain_id) ON DELETE RESTRICT,
+    origin TEXT NOT NULL CHECK (length(origin) > 0),
+    applicability TEXT,
+    evidence TEXT,
+    verified_at TEXT,
+    state TEXT NOT NULL CHECK (state IN ('active','needs_review','invalid','archived','superseded')),
+    reason TEXT NOT NULL CHECK (length(reason) > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    replacement_memory_id INTEGER,
+    operation_id TEXT,
+    PRIMARY KEY (memory_id, revision),
+    CHECK (
+        (placement_kind = 'repository' AND repository_id IS NOT NULL AND domain_id IS NULL)
+        OR (placement_kind = 'domain' AND repository_id IS NULL AND domain_id IS NOT NULL)
+        OR (placement_kind = 'universal' AND repository_id IS NULL AND domain_id IS NULL)
+    )
+) STRICT;
+CREATE INDEX memory_revisions_by_memory ON memory_revisions(memory_id, revision DESC);
+CREATE TABLE candidates (
+    id TEXT PRIMARY KEY,
+    source_event TEXT NOT NULL UNIQUE,
+    input_fingerprint TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    preview_version INTEGER NOT NULL CHECK (preview_version > 0),
+    suggestion TEXT NOT NULL,
+    conditions TEXT NOT NULL,
+    target_memory_id INTEGER REFERENCES memories(id) ON DELETE SET NULL,
+    target_revision INTEGER CHECK (target_revision IS NULL OR target_revision > 0),
+    target_summary TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending','accepted','edited','rejected')),
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    result_operation_id TEXT
+) STRICT;
+CREATE TABLE mutation_results (
+    operation_id TEXT PRIMARY KEY,
+    request_fingerprint TEXT NOT NULL,
+    result_memory_id INTEGER REFERENCES memories(id) ON DELETE SET NULL,
+    result_revision INTEGER CHECK (result_revision IS NULL OR result_revision > 0),
+    action TEXT NOT NULL CHECK (length(action) > 0),
+    result_code TEXT NOT NULL CHECK (result_code IN ('committed','rejected','conflict','unknown')),
+    created_at TEXT NOT NULL
+) STRICT;
+CREATE TABLE memory_links (
+    source_memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    relation TEXT NOT NULL CHECK (length(relation) > 0),
+    target_memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_memory_id, relation, target_memory_id),
+    CHECK (source_memory_id <> target_memory_id)
+) STRICT;";

@@ -9,6 +9,12 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
         .map_err(core_error)
 }
 
+pub(super) fn prepare(path: &Path) -> Result<Connection> {
+    crate::store::schema::prepare(path, Wait::from_millis(100))
+        .map(|(connection, _)| connection)
+        .map_err(core_error)
+}
+
 pub(super) fn open_readonly(path: &Path) -> Result<Connection> {
     let (connection, version) =
         crate::store::strict_snapshot(path, Wait::from_millis(100)).map_err(core_error)?;

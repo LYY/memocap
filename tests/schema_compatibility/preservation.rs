@@ -61,17 +61,28 @@ fn migration_preserves_every_table_and_unrelated_extension_object_without_prunin
         INSERT INTO repository_identities VALUES('repository:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','name','remote','origin','remote','identity-time');
         INSERT INTO repository_locations VALUES('repository:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','/vanished','observed','local');
         INSERT INTO activity_events VALUES(3,'history','write','write',0,'original-time',' { \"opaque\": true } ');
-        INSERT INTO activity_events VALUES(801,'history','recall','read',0,'expired-time','{\"unknown\":[1,2]}');").unwrap();
+        INSERT INTO activity_events VALUES(801,'history','recall','read',CAST(strftime('%s','now') AS INTEGER)*1000,'recent-time','{\"unknown\":[1,2]}');").unwrap();
     let before = snapshot(&connection);
     let definitions = objects(&connection);
     drop(connection);
 
-    let (upgraded, lifecycle) = store::open_with_lifecycle(&path).unwrap();
+    drop(ActivityStore::prepare(&path).unwrap());
+    let upgraded = Connection::open(&path).unwrap();
 
-    assert_eq!(lifecycle, store::SchemaLifecycle::Upgraded);
-    assert_eq!(version(&upgraded), (2, 3));
-    assert_eq!(snapshot(&upgraded), before);
-    assert_eq!(objects(&upgraded), definitions);
+    assert_eq!(version(&upgraded), (2, 4));
+    let after = snapshot(&upgraded);
+    for (table, rows) in &before {
+        assert_eq!(
+            after.iter().find(|(name, _)| name == table),
+            Some(&(table.clone(), rows.clone()))
+        );
+    }
+    for object in definitions {
+        assert!(
+            objects(&upgraded).contains(&object),
+            "removed or changed legacy schema object: {object:?}"
+        );
+    }
     assert_eq!(
         upgraded
             .query_row(
@@ -114,16 +125,18 @@ fn readonly_prior_preserves_expired_history_and_all_schema_bytes() {
 
 #[test]
 fn dependent_extensions_refuse_before_any_schema_mutation() {
-    for extension in [
-        "ALTER TABLE activity_events ADD COLUMN opaque TEXT",
-        "CREATE INDEX extension_index ON activity_events(recorded_at)",
-        "CREATE TRIGGER extension_trigger AFTER DELETE ON activity_events BEGIN SELECT 1; END",
-        "CREATE VIEW extension_view AS SELECT * FROM activity_events",
-        "CREATE TABLE extension_rows(event INTEGER REFERENCES activity_events(sequence) ON DELETE CASCADE)",
-        "CREATE TRIGGER extension_trigger AFTER INSERT ON memories BEGIN SELECT sequence FROM activity_events; END",
-        "CREATE TABLE activity_events_v23(opaque TEXT)",
-        "CREATE TABLE ACTIVITY_EVENTS_V23(opaque TEXT)",
-        "CREATE TRIGGER extension_trigger AFTER UPDATE ON schema_metadata BEGIN DELETE FROM memories; END",
+    for (extension, expected) in [
+        ("ALTER TABLE activity_events ADD COLUMN opaque TEXT", "activity_events"),
+        ("CREATE INDEX extension_index ON activity_events(recorded_at)", "extension_index"),
+        ("CREATE TRIGGER extension_trigger AFTER DELETE ON activity_events BEGIN SELECT 1; END", "extension_trigger"),
+        ("CREATE VIEW extension_view AS SELECT * FROM activity_events", "extension_view"),
+        ("CREATE TABLE extension_rows(event INTEGER REFERENCES activity_events(sequence) ON DELETE CASCADE)", "extension_rows"),
+        ("CREATE TRIGGER extension_trigger AFTER INSERT ON memories BEGIN SELECT sequence FROM activity_events; END", "extension_trigger"),
+        ("CREATE TABLE activity_events_v23(opaque TEXT)", "already occupied"),
+        ("CREATE TABLE ACTIVITY_EVENTS_V23(opaque TEXT)", "already occupied"),
+        ("CREATE INDEX MEMORY_REVISIONS_BY_MEMORY ON memories(content)", "object name is already occupied"),
+        ("CREATE TRIGGER activity_retention AFTER UPDATE ON schema_metadata BEGIN DELETE FROM memories; END", "migration dependency"),
+        ("CREATE TRIGGER extension_trigger AFTER UPDATE ON schema_metadata BEGIN DELETE FROM memories; END", "extension_trigger"),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("prior.db");
@@ -132,7 +145,10 @@ fn dependent_extensions_refuse_before_any_schema_mutation() {
         drop(connection);
         let before = std::fs::read(&path).unwrap();
 
-        assert!(store::open(&path).is_err(), "{extension}");
+        let Err(error) = ActivityStore::prepare(&path) else {
+            panic!("prepare accepted {extension}");
+        };
+        assert!(error.to_string().contains(expected), "{extension}: {error}");
 
         assert_eq!(std::fs::read(&path).unwrap(), before, "{extension}");
     }

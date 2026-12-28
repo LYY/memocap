@@ -33,9 +33,15 @@ pub(super) fn print(receipt: &Receipt) {
                 })
                 .collect::<Vec<_>>();
             print!("{}", cli::format_memories(&inventory));
-            if receipt.operation == "read" || receipt.operation == "recall" {
-                for entry in &receipt.results {
-                    println!("#{} applicability: unknown", entry.memory.id);
+            for entry in &receipt.results {
+                if let Some(revision) = &entry.revision {
+                    println!("#{} lifecycle: {}", entry.memory.id, revision.state);
+                }
+                if entry.applicability.is_some() {
+                    println!(
+                        "#{} applicability: unknown (verify before applying)",
+                        entry.memory.id
+                    );
                 }
             }
         }
@@ -109,7 +115,10 @@ pub(super) fn print(receipt: &Receipt) {
             print_context(receipt);
             if let Some(inventory) = &receipt.inventory {
                 for placement in inventory {
-                    println!("{} count: {}", placement.placement, placement.count);
+                    println!("{} count: {}, recommendable: {}, needs_review: {}, superseded: {}, invalid: {}, archived: {}",
+                        placement.placement, placement.count, placement.recommendable_count,
+                        placement.states.needs_review, placement.states.superseded,
+                        placement.states.invalid, placement.states.archived);
                 }
             }
             if let Some(events) = &receipt.events {

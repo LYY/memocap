@@ -4,7 +4,29 @@
 **原始日期：** 2026-10-24
 **最近更新：** 2026-11-11
 **决策者：** 用户
-**当前目标：** package 0.6.0 / schema 2.3；发布状态见 release workflow
+**当前目标：** package 0.11.0 / schema 2.4；发布状态见 release workflow
+
+## 当前决策（2026-12-27）
+
+本轮在前一版单库决策之上增加一次明确、不可串接的 `2.3` 到 `2.4`
+升级。新数据库直接建立为 `2.4`；精确的 `2.3` 数据库只能由显式的
+`memocap activity prepare --json` 准备，普通可写打开、只读检查、activity
+list/show 和其他非 prepare 操作都不得迁移。`2.2` 及更早版本、未来版本、损坏
+结构和不明确的扩展继续拒绝，不 reset、不导入、不静默覆盖。
+
+升级在 WAL-aware backup 完成并验证副本可独立读取后开始。随后在
+`BEGIN IMMEDIATE` 中重新读取并校验版本，创建新结构、为每条旧 memory 建立
+`revision=1` 的 `legacy_baseline` active 修订，更新 metadata，执行最终校验，
+并一次提交。任何中途错误（包括锁失败、冲突对象、注入的 DDL/校验失败）都
+rollback，不留下部分新表、metadata 或修订行；竞争者取得锁后必须重新验证并
+只报告已完成的单次升级。
+
+`2.4` 在保留所有既有 core/activity/provenance/ledger/FTS、原始 activity
+JSON 字节、未知但安全的扩展列/行/对象的基础上，新增严格约束的
+`memory_revisions`、`candidates`、`mutation_results` 和 `memory_links`。
+旧 memory 只作为 rev1 active 基线，不被当作已复验事实；候选不进入正式 FTS。
+迁移本身不执行 retention prune；显式 prepare 在 schema 事务完成后才按既有
+规则执行独立 retention 操作。
 
 ## 当前决策（2026-11-11）
 

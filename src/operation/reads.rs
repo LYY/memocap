@@ -1,7 +1,8 @@
 use super::{Command, DomainAction, Request};
 use crate::{
     activity::ActivityDetail,
-    receipt::{MemoryResult, Receipt, Status},
+    receipt::{Applicability, MemoryResult, Receipt, Status},
+    revision::LifecycleState,
     store,
 };
 use anyhow::{Context, Result};
@@ -14,21 +15,37 @@ pub(super) fn execute(
 ) -> Result<Option<ActivityDetail>> {
     let repository = super::repository(request)?;
     match &request.command {
-        Command::Recall { .. } => return super::recall::execute(connection, request, receipt),
-        Command::Read { id, placement } => {
+        Command::Recall { .. } => {
+            let snapshot = connection.transaction()?;
+            return super::recall::execute(&snapshot, request, receipt);
+        }
+        Command::Read {
+            id,
+            placement,
+            state,
+        } => {
+            let snapshot = connection.transaction()?;
+            if *state != LifecycleState::Active {
+                super::validate_placement(&snapshot, repository, placement)?;
+            }
             receipt.searched_placements = vec![placement.to_string()];
-            if let Some(memory) = store::memory_by_id(connection, *id)?
-                .filter(|memory| memory.placement == placement.to_string())
-            {
+            if let Some(memory) = store::memory_in_state(&snapshot, *id, placement, *state)? {
+                let revision = crate::revision::read_metadata(&snapshot, memory.id, placement)?;
                 receipt.matched_ids = vec![memory.id];
                 receipt.returned_ids = vec![memory.id];
                 receipt.results = vec![MemoryResult {
                     memory,
                     source_order: 0,
-                    visibility: "visible".into(),
+                    visibility: if *state == LifecycleState::Active {
+                        "visible"
+                    } else {
+                        state.as_str()
+                    }
+                    .into(),
                     applicable_repositories: vec![],
-                    applicability: Some(crate::receipt::Applicability::Unknown),
+                    applicability: Some(Applicability::Unknown),
                     shadowed_by: None,
+                    revision: Some(revision),
                 }];
             } else {
                 receipt.status = Status::Empty;
@@ -39,7 +56,44 @@ pub(super) fn execute(
             limit,
             offset,
             exact,
+            state,
+        } if *state != LifecycleState::Active => {
+            let placement = placement
+                .as_ref()
+                .filter(|_| *exact)
+                .context("lifecycle filter requires an exact placement")?;
+            let snapshot = connection.transaction()?;
+            super::validate_placement(&snapshot, repository, placement)?;
+            receipt.targets[0].placements = vec![placement.to_string()];
+            receipt.searched_placements = receipt.targets[0].placements.clone();
+            let memories = store::listed_memories(&snapshot, placement, *state)?;
+            receipt.truncated = memories.len().saturating_sub(*offset) > *limit;
+            for memory in memories.into_iter().skip(*offset).take(*limit) {
+                let revision = crate::revision::read_metadata(&snapshot, memory.id, placement)?;
+                receipt.returned_ids.push(memory.id);
+                receipt.results.push(MemoryResult {
+                    memory,
+                    source_order: 0,
+                    visibility: state.as_str().into(),
+                    applicable_repositories: vec![],
+                    applicability: Some(Applicability::Unknown),
+                    shadowed_by: None,
+                    revision: Some(revision),
+                });
+            }
+            if receipt.results.is_empty() {
+                receipt.status = Status::Empty;
+            }
+        }
+        Command::List {
+            placement,
+            limit,
+            offset,
+            exact,
+            ..
         } => {
+            let snapshot = connection.transaction()?;
+            let connection = &snapshot;
             let context = match placement {
                 Some(crate::scope::PlacementId::Repository(selected)) if *exact => selected,
                 _ => repository,

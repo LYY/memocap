@@ -62,7 +62,58 @@ fn execute_inner(database: &Path, request: &Request, receipt: &mut Receipt) -> R
         "multiple targets are supported only by recall and activity metadata"
     );
     match &request.command {
+        Command::Capture { action } => {
+            return crate::candidate::execute(database, repository(request)?, action, receipt)
+        }
         Command::Read { id, .. } => ensure!(*id > 0, "memory ID must be positive"),
+        Command::Forget { .. } => {
+            anyhow::bail!("permanent deletion requires forget preview and confirmation")
+        }
+        Command::MutationResult => {
+            let snapshot =
+                store::open_strict_readonly(database, std::time::Duration::from_secs(5))?;
+            ensure!(
+                !store::schema::version(&snapshot)?.needs_upgrade(),
+                "schema upgrade required"
+            );
+            let result = crate::revision::authorized_result(
+                &snapshot,
+                repository(request)?,
+                request.operation_id.as_str(),
+            )?;
+            match result {
+                Some((code, revision)) => {
+                    receipt.mutation_code = Some(code);
+                    receipt.revision_result = revision;
+                }
+                None => receipt.status = Status::Empty,
+            }
+            return Ok(());
+        }
+        Command::History { id, placement } | Command::ForgetPreview { id, placement } => {
+            ensure!(*id > 0, "memory ID must be positive");
+            let connection =
+                store::open_strict_readonly(database, std::time::Duration::from_secs(5))?;
+            ensure!(
+                !store::schema::version(&connection)?.needs_upgrade(),
+                "schema upgrade required"
+            );
+            let snapshot = &connection;
+            super::validate_placement(snapshot, repository(request)?, placement)?;
+            receipt.searched_placements = vec![placement.to_string()];
+            match &request.command {
+                Command::History { .. } => {
+                    receipt.revisions =
+                        Some(crate::revision::detailed_history(snapshot, *id, placement)?)
+                }
+                Command::ForgetPreview { .. } => {
+                    receipt.forget_preview =
+                        Some(crate::revision::forget::impact(snapshot, *id, placement)?)
+                }
+                _ => unreachable!(),
+            }
+            return Ok(());
+        }
         Command::ScopeResolve => return Ok(()),
         Command::Status { read_only: true } => {
             receipt.inspection = Some(crate::inspection::inspect(database, repository(request)?)?);
@@ -76,9 +127,10 @@ fn execute_inner(database: &Path, request: &Request, receipt: &mut Receipt) -> R
     }
     let mut connection = store::open(database)?;
     let detail = match &request.command {
-        Command::Remember { .. } | Command::Forget { .. } | Command::Transfer { .. } => {
-            writes::execute(&mut connection, request, receipt)?
-        }
+        Command::Remember { .. }
+        | Command::ForgetConfirm { .. }
+        | Command::Revise { .. }
+        | Command::Transfer { .. } => writes::execute(database, &mut connection, request, receipt)?,
         Command::Recall { .. }
         | Command::Read { .. }
         | Command::List { .. }
@@ -92,6 +144,11 @@ fn execute_inner(database: &Path, request: &Request, receipt: &mut Receipt) -> R
         | Command::ActivityShow { .. }
         | Command::ActivityRecord { .. }
         | Command::ActivityPrepare => unreachable!(),
+        Command::Forget { .. }
+        | Command::ForgetPreview { .. }
+        | Command::History { .. }
+        | Command::Capture { .. }
+        | Command::MutationResult => unreachable!(),
     };
     receipt.finish(start);
     if detail.is_some()

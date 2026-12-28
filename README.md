@@ -110,7 +110,7 @@ memocap scope move --id <ID> --from <PLACEMENT> --to <PLACEMENT> --yes [--operat
 memocap status [--read-only]
 memocap activity list [--writes] [--limit <LIMIT>] [--offset <OFFSET>] [--repository <ID>] [--session <ID>] [--operation <ID>]
 memocap activity show <OPERATION_ID>
-memocap activity prepare
+memocap activity prepare --json
 memocap web
 ```
 
@@ -181,13 +181,13 @@ placement inventory, then
 `status --read-only --json` checks core and activity compatibility without
 logical writes: it does not write data or schema, initialize or migrate the main
 database, prune history, or record activity. Ordinary memory commands such as
-`memocap list` use a read-write open and can initialize a missing database or
-upgrade an exact schema `2.2` to `2.3`. `activity list/show` use read-only access and do
-not prepare the database. SQLite `READ_ONLY` connections may still coordinate
-WAL/SHM sidecars; ordinary WAL inspection needs no owner snapshot.
-`activity prepare` explicitly prepares the local main database, creating schema
-`2.3` or upgrading the exact supported `2.2` schema. Preparation can prune
-retained activity. See the
+`memocap list` use a read-write open and can initialize a missing database,
+but never upgrade an existing one. `activity list/show` use read-only access
+and do not prepare the database. SQLite `READ_ONLY` connections may still
+coordinate WAL/SHM sidecars; ordinary WAL inspection needs no owner snapshot.
+`activity prepare --json` explicitly prepares the local main database, creating
+schema `2.4` or upgrading the exact supported `2.3` schema. Preparation can prune
+retained activity separately from the migration. See the
 [schema versioning contract](docs/SCHEMA-VERSIONING.md) for the full boundary.
 
 Activity and repository hints are retained operational metadata in the main

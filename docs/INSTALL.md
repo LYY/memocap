@@ -118,16 +118,15 @@ version is verified. Back up an existing database with SQLite's backup API or
 another WAL-aware method before upgrading; a raw file copy can omit committed
 WAL data.
 
-Package version, database schema `2.3`, and receipt format `1` are separate
-identities. New databases use schema `2.3`. Only the exact schema `2.2` can
-upgrade to `2.3`; that preparation rebuilds only the activity table and its
-required index and preserves memory IDs, placements, domains, provenance,
-operation ledger, activity, repository metadata, FTS, and organization state.
-Schemas `2.1`, `2.0`, `1.0`, pre-versioned, malformed, unknown, and future
-databases are refused without reset. See [SCHEMA-VERSIONING.md](SCHEMA-VERSIONING.md)
+Package version `0.11.0`, database schema `2.4`, and receipt format `1` are
+separate identities. New databases use schema `2.4`. Only the exact schema `2.3`
+can upgrade to `2.4`; preparation creates one baseline revision per memory
+without rebuilding existing tables. Schemas `2.2` and older, pre-versioned,
+malformed, unknown, and future databases are refused without reset. See
+[SCHEMA-VERSIONING.md](SCHEMA-VERSIONING.md)
 for the exact compatibility contract.
 
-An existing database at schema `2.2` is reported as `upgrade_needed` without
+An existing database at schema `2.3` is reported as `upgrade_needed` without
 change until explicitly prepared by a local administrator. Verify the new
 binary and prepare when needed:
 
@@ -140,8 +139,8 @@ memocap activity prepare --json
 `status --read-only --json` checks core and activity compatibility without
 logical writes: it does not initialize or migrate the database, prune history, or
 record activity. Read the reported `status`, `readiness`, and `runtime` fields.
-`activity prepare` explicitly prepares the local main database (creating `2.3`
-or upgrading exact `2.2`) and may prune retained activity.
+`activity prepare --json` explicitly prepares the local main database (creating
+`2.4` or upgrading exact `2.3`) and may separately prune retained activity.
 
 Activity is bounded operational history: recall/injection events retain at most
 30 days and 10,000 events; write metadata is capped at 1,000 events. Gaps are

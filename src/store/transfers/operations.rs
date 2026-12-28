@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
+use crate::revision;
 use crate::scope::{DomainId, OperationId, PlacementId, RepositoryId};
 
 use super::{CopyMoveAction, CopyMoveRequest, CopyMoveResult, StoredResult};
@@ -27,6 +28,25 @@ pub fn copy_move_observed(
     }
     validate_placement(&transaction, request.repository(), request.from())?;
     validate_placement(&transaction, request.repository(), request.to())?;
+    if revision::require_placement(&transaction, request.memory_id, &request.from).is_err() {
+        bail!(
+            "memory #{} not found in source placement",
+            request.memory_id
+        );
+    }
+    let mut version = revision::current(&transaction, request.memory_id, &request.from)?;
+    if version.state != "active" {
+        bail!("only an active memory can change placement");
+    }
+    if request.action == CopyMoveAction::Move {
+        let linked: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM memory_links WHERE source_memory_id=?1 OR target_memory_id=?1)",
+            [request.memory_id], |row| row.get(0),
+        )?;
+        if linked {
+            bail!("resolve memory links before moving this memory");
+        }
+    }
     let memory_id = match request.action {
         CopyMoveAction::Copy => copy_memory(&transaction, &request)?,
         CopyMoveAction::Move => move_memory(&transaction, &request)?,
@@ -38,6 +58,34 @@ pub fn copy_move_observed(
     }
     let created_at = Utc::now().to_rfc3339();
     record_provenance(&transaction, &request, memory_id, &created_at)?;
+    if request.action == CopyMoveAction::Copy {
+        version.revision = 0;
+    }
+    if let Some(note) = &request.applicability_note {
+        version.applicability = Some(match &version.applicability {
+            Some(original) if original != note => format!("{original}\n{note}"),
+            Some(original) => original.clone(),
+            None => note.clone(),
+        });
+    }
+    let revision = revision::append(
+        &transaction,
+        memory_id,
+        &request.to,
+        &version,
+        request.action.as_str(),
+        Some(request.operation_id.as_str()),
+        &created_at,
+    )?;
+    revision::record_result(
+        &transaction,
+        request.operation_id.as_str(),
+        request.request_fingerprint.as_str(),
+        memory_id,
+        revision.revision,
+        request.action.as_str(),
+        &created_at,
+    )?;
     let result = CopyMoveResult {
         action: request.action,
         memory_id,
@@ -65,7 +113,7 @@ pub fn copy_move_observed(
 }
 
 fn validate_placement(
-    transaction: &Transaction<'_>,
+    transaction: &rusqlite::Connection,
     repository: &RepositoryId,
     placement: &PlacementId,
 ) -> Result<()> {
@@ -79,7 +127,7 @@ fn validate_placement(
 }
 
 fn validate_domain_placement(
-    transaction: &Transaction<'_>,
+    transaction: &rusqlite::Connection,
     repository: &RepositoryId,
     domain: &DomainId,
 ) -> Result<()> {
@@ -152,15 +200,23 @@ fn replay_result(
         )
         .optional()?;
     let Some((fingerprint, result_json)) = row else {
+        let used: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mutation_results WHERE operation_id=?1)",
+            [request.operation_id.as_str()],
+            |row| row.get(0),
+        )?;
+        if used {
+            bail!("operation ID conflict: already used by a mutation");
+        }
         return Ok(None);
     };
     if fingerprint != request.request_fingerprint.as_str() {
         bail!("operation ID conflict: request fingerprint differs");
     }
-    serde_json::from_str::<StoredResult>(&result_json)
+    let result = serde_json::from_str::<StoredResult>(&result_json)
         .context("operation ledger contains invalid result")?
-        .into_result()
-        .map(Some)
+        .into_result()?;
+    Ok(Some(result))
 }
 
 fn copy_memory(transaction: &Transaction<'_>, request: &CopyMoveRequest) -> Result<i64> {
@@ -196,12 +252,13 @@ fn copy_memory(transaction: &Transaction<'_>, request: &CopyMoveRequest) -> Resu
     {
         bail!("memory contains an obvious credential; remove it before saving");
     }
+    let id = revision::forget::next_memory_id(transaction)?;
     let copied = transaction.execute(
         "INSERT INTO memories (
-             content, kind, tags, created_at, updated_at, scope, topic_key,
+             id, content, kind, tags, created_at, updated_at, scope, topic_key,
              placement_kind, repository_id, domain_id
          )
-         SELECT content, kind, tags, created_at, updated_at, ?1, topic_key, ?2, ?3, ?4
+         SELECT ?9, content, kind, tags, created_at, updated_at, ?1, topic_key, ?2, ?3, ?4
          FROM memories
          WHERE id = ?5 AND placement_kind = ?6
            AND repository_id IS ?7 AND domain_id IS ?8",
@@ -214,6 +271,7 @@ fn copy_memory(transaction: &Transaction<'_>, request: &CopyMoveRequest) -> Resu
             source_kind,
             source_repository,
             source_domain,
+            id,
         ],
     )?;
     if copied != 1 {
@@ -222,7 +280,7 @@ fn copy_memory(transaction: &Transaction<'_>, request: &CopyMoveRequest) -> Resu
             request.memory_id
         );
     }
-    Ok(transaction.last_insert_rowid())
+    Ok(id)
 }
 
 fn move_memory(transaction: &Transaction<'_>, request: &CopyMoveRequest) -> Result<i64> {

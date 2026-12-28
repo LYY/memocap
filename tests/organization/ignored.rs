@@ -2,13 +2,13 @@ use crate::support::*;
 use serde_json::json;
 
 #[test]
-fn ignored_merge_source_delete_rolls_back_the_entire_group() {
+fn ignored_merge_source_revision_rolls_back_the_entire_group() {
     let (_directory, path, connection) = database();
     for content in ["original survivor", "first source", "ignored source"] {
         insert(&connection, content);
     }
     connection.execute_batch("INSERT INTO memory_provenance VALUES(2,8,'universal',NULL,NULL,'copy','op','created',NULL);
-        CREATE TRIGGER ignore_source BEFORE DELETE ON memories WHEN old.id=3 BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+        CREATE TRIGGER ignore_source BEFORE INSERT ON memory_revisions WHEN new.memory_id=3 BEGIN SELECT RAISE(IGNORE); END;").unwrap();
     let originals: Vec<_> = (1..=3).map(|id| snapshot(&path, id)).collect();
 
     let receipt = apply(
@@ -81,7 +81,7 @@ fn ignored_refine_update_reports_database_error_without_rewriting() {
 }
 
 #[test]
-fn ignored_delete_reports_database_error_without_removing_memory() {
+fn organization_delete_requires_confirmation_and_ignored_confirmed_delete_rolls_back() {
     let (_directory, path, connection) = database();
     let id = insert(&connection, "original");
     connection.execute_batch("CREATE TRIGGER ignore_delete BEFORE DELETE ON memories BEGIN SELECT RAISE(IGNORE); END;").unwrap();
@@ -89,8 +89,23 @@ fn ignored_delete_reports_database_error_without_removing_memory() {
 
     let receipt = apply(&path, json!({"action":"delete","expected":original}));
 
-    assert_eq!(receipt["status"], "failed", "{receipt}");
-    assert_eq!(receipt["error"]["code"], "database_error");
+    assert_eq!(receipt["status"], "rejected", "{receipt}");
+    assert_eq!(receipt["error"]["code"], "confirmation_required");
     assert_eq!(receipt["outcome"], "rolled_back");
+    let placement = memocap::scope::PlacementId::Universal;
+    let preview = memocap::revision::forget::preview(&connection, id, &placement).unwrap();
+    let error = memocap::revision::forget::confirm(
+        &connection,
+        id,
+        &placement,
+        preview.revision,
+        &preview.digest,
+        "ignored-delete-confirm",
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("memory was not deleted"),
+        "{error}"
+    );
     assert_eq!(snapshot(&path, id), original);
 }

@@ -224,16 +224,13 @@ fn activity_routes_distinguish_database_readiness() {
                 )
                 .unwrap();
             }
-            "upgrade" => rusqlite::Connection::open(&db)
-                .unwrap()
-                .execute_batch(include_str!("fixtures/schema-2.2.sql"))
-                .unwrap(),
+            "upgrade" => fs::write(&db, include_bytes!("fixtures/v011/empty.sqlite")).unwrap(),
             "corrupt-file" => fs::write(&db, b"not a sqlite database").unwrap(),
             _ => {
                 let connection = memocap::store::open(&db).unwrap();
                 match name {
                     "future" => connection
-                        .execute_batch("UPDATE schema_metadata SET minor=4")
+                        .execute_batch("UPDATE schema_metadata SET minor=5")
                         .unwrap(),
                     "invalid-structure" => connection
                         .execute_batch("DROP INDEX activity_retention")
@@ -1043,11 +1040,7 @@ fn request_validation_rejects_unsafe_forms_and_unknown_routes() {
 fn upgrade_database_is_reported_as_ready_http_with_distinct_state() {
     let directory = tempfile::tempdir().expect("fixture directory");
     let database = directory.path().join("upgrade.db");
-    let connection = rusqlite::Connection::open(&database).expect("upgrade fixture");
-    connection
-        .execute_batch(include_str!("fixtures/schema-2.2.sql"))
-        .expect("schema 2.2 fixture");
-    drop(connection);
+    fs::write(&database, include_bytes!("fixtures/v011/empty.sqlite")).expect("schema 2.3 fixture");
     let process = WebProcess::start_with_db(Some(&database));
     let status = process.get("/api/status");
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");

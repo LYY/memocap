@@ -1,14 +1,19 @@
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 
-use crate::scope::{PlacementId, RepositoryId};
+use crate::{
+    revision::LifecycleState,
+    scope::{PlacementId, RepositoryId},
+};
 
 use super::{sqlite_limit, Memory};
 
+pub(super) mod corpus;
 mod discovery;
+mod lexical;
 mod query;
 pub use discovery::recall_discovery;
-pub(crate) use query::listed_memories_page;
+pub(crate) use query::{listed_memories, listed_memories_page, memory_in_state, CURRENT_STATE};
 mod recall;
 mod shadow;
 
@@ -139,10 +144,21 @@ pub fn visible_status(
     sources: &[VisibleSource],
 ) -> Result<VisibleStackStatus> {
     let inventory = visible_inventory(connection, sources)?;
+    let mut count = connection.prepare(
+        "SELECT count(*) FROM memories WHERE placement_kind=?1 AND repository_id IS ?2 AND domain_id IS ?3"
+    )?;
     let mut placements = Vec::with_capacity(sources.len());
     for (source_order, source) in sources.iter().enumerate() {
-        let addressable_count = count_entries(&inventory, source_order, false)?;
-        let effective_count = count_entries(&inventory, source_order, true)?;
+        let (kind, repository, domain) = super::placement_parts(source.placement());
+        let addressable_count =
+            count.query_row(params![kind, repository, domain], |row| row.get(0))?;
+        let effective_count = i64::try_from(
+            inventory
+                .iter()
+                .filter(|entry| entry.source_order == source_order && entry.visibility.is_visible())
+                .count(),
+        )
+        .context("visible stack count exceeds SQLite range")?;
         placements.push(PlacementCount {
             placement: source.placement().to_string(),
             source_order,
@@ -150,15 +166,8 @@ pub fn visible_status(
             effective_count,
         });
     }
-    let addressable_total =
-        i64::try_from(inventory.len()).context("addressable count exceeds SQLite range")?;
-    let effective_total = i64::try_from(
-        inventory
-            .iter()
-            .filter(|entry| entry.visibility.is_visible())
-            .count(),
-    )
-    .context("effective count exceeds SQLite range")?;
+    let addressable_total = placements.iter().map(|p| p.addressable_count).sum();
+    let effective_total = placements.iter().map(|p| p.effective_count).sum();
     let schema_version = connection.query_row(
         "SELECT major || '.' || minor FROM schema_metadata WHERE singleton = 1",
         [],
@@ -188,7 +197,9 @@ fn recall_inventory(
     let topics = shadow::shadow_topics(connection, sources)?;
     let mut inventory = Vec::new();
     for (source_order, source) in sources.iter().enumerate() {
-        for memory in query::recalled_memories(connection, source.placement(), &prepared, kind)? {
+        let corpus =
+            corpus::LexicalCorpus::active_at(connection, source.placement(), kind.unwrap_or(""))?;
+        for memory in corpus.ranked(&prepared, -1, None)? {
             inventory.push(InventoryMemory {
                 visibility: shadow::visibility_for(source, &memory.topic_key, &topics),
                 memory,
@@ -206,7 +217,7 @@ fn list_all_inventory(
     let topics = shadow::shadow_topics(connection, sources)?;
     let mut inventory = Vec::new();
     for (source_order, source) in sources.iter().enumerate() {
-        for memory in query::listed_memories(connection, source.placement())? {
+        for memory in listed_memories(connection, source.placement(), LifecycleState::Active)? {
             inventory.push(InventoryMemory {
                 visibility: shadow::visibility_for(source, &memory.topic_key, &topics),
                 memory,
@@ -215,19 +226,6 @@ fn list_all_inventory(
         }
     }
     Ok(inventory)
-}
-
-fn count_entries(
-    inventory: &[InventoryMemory],
-    source_order: usize,
-    effective_only: bool,
-) -> Result<i64> {
-    let count = inventory
-        .iter()
-        .filter(|entry| entry.source_order == source_order)
-        .filter(|entry| !effective_only || entry.visibility.is_visible())
-        .count();
-    i64::try_from(count).context("visible stack count exceeds SQLite range")
 }
 
 fn take_char_budget(

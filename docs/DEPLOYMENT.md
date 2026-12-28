@@ -144,22 +144,20 @@ history is not imported. An owner-directed cleanup, if chosen, is separate from
 upgrade and must wait until old writers are quiesced. To prepare a local database,
 run `memocap activity prepare --json` against the selected `MEMOCAP_DB` or data
 directory. This prepares the whole main schema: it creates a missing schema
-`2.3` or upgrades exact schema `2.2`, and may prune retained activity. Before
-any preparation that mutates an existing database, use SQLite's backup API or
-another WAL-aware backup method. Inspect afterward with
-`memocap status --read-only --json` and require `ready`/`2.3` with activity ready.
+`2.4` or upgrades exact schema `2.3`, and may separately prune retained activity.
+Before any preparation that mutates an existing database, use SQLite's backup API
+or another WAL-aware backup method. Inspect afterward with
+`memocap status --read-only --json` and require `ready`/`2.4` with activity ready.
 If recording fails after a successful core write, preserve its success and
 report the activity warning; never repeat the write to obtain a history entry.
 
 ## Schema and recovery maintenance
 
 Schema policy is authoritative in [SCHEMA-VERSIONING.md](SCHEMA-VERSIONING.md).
-The target baseline is schema `2.3` in the main database. Read-only status
-reports an exact `2.2` database as `upgrade_needed` without migrating it. A
-read-write open or explicit local preparation applies only exact `2.2` to
-`2.3`, adding `capture_review` to the activity phase CHECK constraint while
-retaining existing data, organization state, identity/location metadata, FTS,
-provenance, operation ledger, and activity. Schemas `2.1`, `2.0`, `1.0`,
+The target baseline is schema `2.4` in the main database. Read-only status
+reports an exact `2.3` database as `upgrade_needed` without migrating it. Only
+`memocap activity prepare --json` upgrades it to `2.4`, adding baseline memory
+revisions without rebuilding existing tables. Schemas `2.2` and older,
 pre-versioned, malformed, unknown, and future versions are refused without
 reset; there is no migration chain or older-consumer promise.
 
@@ -174,6 +172,6 @@ installation formats.
 
 Before upgrading, use SQLite's backup API or another WAL-aware backup method.
 Switching to an older binary is not a downgrade or backup restore. Never overwrite
-newer schema `2.3` data with an older backup. For ordinary deletion, use the exact
+newer schema `2.4` data with an older backup. For ordinary deletion, use the exact
 `forget` placement and ID. For a transfer, record its operation ID in the
 operator log.

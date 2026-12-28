@@ -105,9 +105,9 @@ pub(super) fn table_items(sql: &str) -> Result<Vec<Vec<Token>>> {
             Token::Symbol(')') if depth == 0 => {
                 items.push(item);
                 ensure!(
-                    tokens[open + offset + 2..]
-                        .iter()
-                        .all(|token| *token == Token::Symbol(';')),
+                    tokens[open + offset + 2..].iter().all(|token| {
+                        matches!(token, Token::Symbol(';')) || token.word() == Some("strict")
+                    }),
                     "unsupported table suffix"
                 );
                 return Ok(items);

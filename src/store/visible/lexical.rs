@@ -3,16 +3,20 @@ use std::collections::BTreeSet;
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 
-use super::super::{recall::fts_query, MatchMode, RecallOptions};
+use super::{recall::fts_query, MatchMode, RecallOptions};
 use crate::store::LexicalQueryLimit;
 
 const SHARED_CHARACTERS: usize = 3;
 const MAX_FRAGMENTS: usize = 64;
 const MAX_ALTERNATIVES: usize = 256;
 
-pub(super) fn expand_query(connection: &Connection, options: RecallOptions<'_>) -> Result<String> {
+pub(super) fn expand_query(
+    connection: &Connection,
+    options: RecallOptions<'_>,
+    prepared: String,
+) -> Result<String> {
     if !options.query.chars().any(is_cjk) {
-        return Ok(fts_query(options.query, options.match_mode));
+        return Ok(prepared);
     }
     let mut expressions = Vec::new();
     for part in options.query.split_whitespace() {

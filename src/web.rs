@@ -805,8 +805,12 @@ fn activity_error(error: crate::activity::ActivityError) -> ApiError {
         error => {
             let code = match error {
                 Busy => "busy",
-                UnsupportedVersion { major: 2, minor: 2 } => "upgrade_needed",
-                UnsupportedVersion { major, minor } if (major, minor) > (2, 3) => "future_schema",
+                UnsupportedVersion { major, minor }
+                    if (crate::store::schema::SchemaVersion { major, minor }).needs_upgrade() =>
+                {
+                    "upgrade_needed"
+                }
+                UnsupportedVersion { major, minor } if (major, minor) > (2, 4) => "future_schema",
                 Io(error) if error.kind() == std::io::ErrorKind::NotFound => "not_initialized",
                 Sqlite(error) if crate::readonly::sqlite_unavailable(error.sqlite_error_code()) => {
                     "unavailable"

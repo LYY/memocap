@@ -1,11 +1,14 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
 
-use super::{super::memory_from_row, recall::fts_query, RecallOptions, TargetedMemory};
+use super::{corpus::LexicalCorpus, lexical, recall::fts_query, RecallOptions, TargetedMemory};
 use crate::discovery::Discovery;
 
-#[path = "lexical.rs"]
-mod lexical;
+const DISCOVERY_SCOPE: &str = "(?1 IS NULL OR CASE m.placement_kind
+    WHEN 'repository' THEN m.repository_id
+    WHEN 'domain' THEN 'domain:' || m.domain_id
+    WHEN 'universal' THEN 'universal' END IN (SELECT value FROM json_each(?1)))
+    AND (?2 = '' OR m.kind = ?2)";
 
 pub fn recall_discovery(
     connection: &Connection,
@@ -16,34 +19,19 @@ pub fn recall_discovery(
     if prepared.is_empty() {
         return Ok(vec![]);
     }
-    let prepared = lexical::expand_query(connection, options)?;
-    let mut statement = connection.prepare(
-        "SELECT m.id, m.content, m.kind, m.tags, m.created_at, m.updated_at, m.scope, m.topic_key,
-                m.placement_kind, m.repository_id, m.domain_id
-         FROM memories_fts f JOIN memories m ON m.id = f.rowid
-         WHERE memories_fts MATCH ?1 AND (?2 = '' OR m.kind = ?2)
-         ORDER BY bm25(memories_fts), m.created_at DESC, m.id DESC",
-    )?;
-    let rows = statement.query_map(
-        params![prepared, options.kind.map(str::trim).unwrap_or("")],
-        memory_from_row,
-    )?;
-    let mut memories = Vec::new();
-    for row in rows {
-        let memory = row?;
-        let included = match discovery {
-            Discovery::Library => true,
-            Discovery::Origins { placements } => placements
-                .as_slice()
-                .iter()
-                .any(|placement| placement.to_string() == memory.placement),
-        };
-        if included {
-            memories.push(TargetedMemory {
-                memory,
-                applicability: vec![],
-            });
-        }
-    }
-    Ok(memories)
+    let origins = match discovery {
+        Discovery::Library => None,
+        Discovery::Origins { placements } => Some(serde_json::to_string(placements)?),
+    };
+    let kind = options.kind.map(str::trim).unwrap_or("");
+    let corpus = LexicalCorpus::active(connection, DISCOVERY_SCOPE, params![origins, kind])?;
+    let expanded = lexical::expand_query(corpus.connection(), options, prepared)?;
+    Ok(corpus
+        .ranked(&expanded, -1, None)?
+        .into_iter()
+        .map(|memory| TargetedMemory {
+            memory,
+            applicability: vec![],
+        })
+        .collect())
 }

@@ -3,6 +3,7 @@ mod support;
 
 use memocap::{discovery::Discovery, store::MatchMode};
 use serde_json::json;
+use std::{io::Write, process::Stdio};
 use support::Fixture;
 
 #[test]
@@ -121,19 +122,48 @@ fn lexical_discovery_respects_kind_placements_and_one_global_budget() {
 }
 
 #[test]
-fn overwritten_and_deleted_content_cannot_supply_stale_lexical_matches() {
+fn revised_and_deleted_content_cannot_supply_stale_lexical_matches() {
     let fixture = Fixture::new();
-    let saved = fixture.json(&["remember", "数据库变更必须保留用户数据", "--json"], true);
-    let id = saved["returned_ids"][0].to_string();
-    fixture.json(
+    let saved = fixture.json(
         &[
             "remember",
-            "证书续期必须核对签发机构",
-            "--id",
-            &id,
+            "数据库变更必须保留用户数据",
+            "--universal",
             "--json",
         ],
         true,
+    );
+    let id = saved["returned_ids"][0].to_string();
+    let mut revise = fixture
+        .command(&[
+            "revise",
+            &id,
+            "--placement",
+            "universal",
+            "--expected-revision",
+            "1",
+            "--action",
+            "edit",
+            "--operation-id",
+            "00000000-0000-0000-0000-000000000601",
+            "--json",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    revise
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(r#"{"reason":"correction","body":"证书续期必须核对签发机构"}"#.as_bytes())
+        .unwrap();
+    let output = revise.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
         fixture.json(&["recall", "数据库", "--json"], true)["returned_ids"],
@@ -143,7 +173,33 @@ fn overwritten_and_deleted_content_cannot_supply_stale_lexical_matches() {
         fixture.json(&["recall", "证书", "--json"], true)["returned_ids"],
         saved["returned_ids"]
     );
-    fixture.json(&["forget", &id, "--json"], true);
+    let preview = fixture.json(
+        &[
+            "forget",
+            &id,
+            "--placement",
+            "universal",
+            "--preview",
+            "--json",
+        ],
+        true,
+    );
+    fixture.json(
+        &[
+            "forget",
+            &id,
+            "--placement",
+            "universal",
+            "--confirm",
+            preview["forget_preview"]["digest"].as_str().unwrap(),
+            "--expected-revision",
+            "2",
+            "--operation-id",
+            "00000000-0000-0000-0000-000000000602",
+            "--json",
+        ],
+        true,
+    );
     assert_eq!(
         fixture.json(&["recall", "证书", "--json"], true)["returned_ids"],
         json!([])

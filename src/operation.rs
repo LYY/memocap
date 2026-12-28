@@ -51,6 +51,32 @@ pub enum Command {
         id: i64,
         #[serde(with = "crate::receipt::ids")]
         placement: PlacementId,
+        #[serde(default)]
+        state: crate::revision::LifecycleState,
+    },
+    Revise {
+        change: crate::revision::RevisionRequest,
+    },
+    History {
+        id: i64,
+        #[serde(with = "crate::receipt::ids")]
+        placement: PlacementId,
+    },
+    MutationResult,
+    Capture {
+        action: Box<crate::candidate::Action>,
+    },
+    ForgetPreview {
+        id: i64,
+        #[serde(with = "crate::receipt::ids")]
+        placement: PlacementId,
+    },
+    ForgetConfirm {
+        id: i64,
+        #[serde(with = "crate::receipt::ids")]
+        placement: PlacementId,
+        digest: String,
+        expected_revision: i64,
     },
     List {
         limit: usize,
@@ -58,6 +84,8 @@ pub enum Command {
         exact: bool,
         #[serde(with = "crate::receipt::ids::optional")]
         placement: Option<PlacementId>,
+        #[serde(default)]
+        state: crate::revision::LifecycleState,
     },
     Forget {
         id: i64,
@@ -127,6 +155,12 @@ impl Command {
             Self::Read { .. } => "read",
             Self::List { .. } => "list",
             Self::Forget { .. } => "forget",
+            Self::ForgetPreview { .. } => "forget_preview",
+            Self::ForgetConfirm { .. } => "forget",
+            Self::Revise { .. } => "revise",
+            Self::History { .. } => "history",
+            Self::MutationResult => "operation_result",
+            Self::Capture { action } => action.name(),
             Self::ScopeShow => "scope_show",
             Self::ScopeResolve => "scope_resolve",
             Self::Inventory => "inventory",
@@ -140,10 +174,15 @@ impl Command {
         }
     }
     pub fn is_write(&self) -> bool {
+        if let Self::Capture { action } = self {
+            return action.is_write();
+        }
         matches!(
             self,
             Self::Remember { .. }
                 | Self::Forget { .. }
+                | Self::ForgetConfirm { .. }
+                | Self::Revise { .. }
                 | Self::Transfer { .. }
                 | Self::Domain {
                     action: DomainAction::Create
@@ -164,7 +203,7 @@ fn repository(request: &Request) -> Result<&RepositoryId> {
         .repository_id)
 }
 
-fn validate_placement(
+pub(crate) fn validate_placement(
     connection: &rusqlite::Connection,
     repository: &RepositoryId,
     placement: &PlacementId,

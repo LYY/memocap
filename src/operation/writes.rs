@@ -7,8 +7,10 @@ use crate::{
 };
 use anyhow::Result;
 use rusqlite::Connection;
+use std::{path::Path, time::Duration};
 
 pub(super) fn execute(
+    database: &Path,
     connection: &mut Connection,
     request: &Request,
     receipt: &mut Receipt,
@@ -27,9 +29,39 @@ pub(super) fn execute(
             let placement = placement
                 .clone()
                 .unwrap_or_else(|| PlacementId::Repository(repository.clone()));
-            super::validate_placement(connection, repository, &placement)?;
-            let saved = store::remember_with_descriptor(
-                connection,
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            super::validate_placement(&transaction, repository, &placement)?;
+            let operation_id = request.operation_id.as_str();
+            crate::revision::reject_legacy_operation_id(&transaction, operation_id)?;
+            let fingerprint = crate::revision::content_hash(&serde_json::to_string(&(
+                repository.as_str(),
+                placement.to_string(),
+                &request.command,
+            ))?);
+            use rusqlite::OptionalExtension;
+            let previous = transaction.query_row(
+                "SELECT request_fingerprint,result_memory_id FROM mutation_results WHERE operation_id=?1",
+                [operation_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)),
+            ).optional()?;
+            if let Some((stored, id)) = previous {
+                anyhow::ensure!(
+                    fingerprint == stored,
+                    "operation ID conflict: request fingerprint differs"
+                );
+                let id =
+                    id.ok_or_else(|| anyhow::anyhow!("operation result is no longer available"))?;
+                crate::revision::require_placement(&transaction, id, &placement)?;
+                transaction.commit()?;
+                receipt.status = Status::Inserted;
+                receipt.outcome = Some("committed".into());
+                receipt.returned_ids = vec![id];
+                receipt.searched_placements = vec![placement.to_string()];
+                verify_result(database, repository, &placement, id, 1, receipt);
+                return Ok(None);
+            }
+            let saved = store::remember_in_transaction(
+                &transaction,
                 &placement,
                 content,
                 kind,
@@ -39,41 +71,105 @@ pub(super) fn execute(
                     force: *force,
                     overwrite_id: *id,
                 },
+                Some(operation_id),
+            )?;
+            if let (PlacementId::Repository(repository), Some(descriptor)) = (
+                &placement,
                 receipt
                     .targets
                     .first()
                     .and_then(|target| target.descriptor.as_ref()),
+            ) {
+                crate::repository::record_identity(&transaction, repository, descriptor)?;
+            }
+            crate::revision::record_result(
+                &transaction,
+                operation_id,
+                &fingerprint,
+                saved,
+                1,
+                "remember",
+                &chrono::Utc::now().to_rfc3339(),
             )?;
-            let (status, write_status) = if id.is_some() {
-                (Status::Updated, WriteStatus::Updated)
-            } else {
-                (Status::Inserted, WriteStatus::Inserted)
-            };
-            receipt.status = status;
+            transaction.commit()?;
+            receipt.status = Status::Inserted;
             (
                 WriteAction::Remember,
-                write_status,
+                WriteStatus::Inserted,
                 vec![saved],
                 vec![placement],
             )
         }
-        Command::Forget { id, placement } => {
-            let placement = placement
-                .clone()
-                .unwrap_or_else(|| PlacementId::Repository(repository.clone()));
-            super::validate_placement(connection, repository, &placement)?;
-            receipt.matched_ids = vec![*id];
-            if !store::forget_at(connection, &placement, *id)? {
-                receipt.status = Status::Empty;
+        Command::ForgetConfirm {
+            id,
+            placement,
+            digest,
+            expected_revision,
+        } => {
+            crate::revision::forget::confirm_authorized(
+                connection,
+                Some(repository),
+                *id,
+                placement,
+                *expected_revision,
+                digest,
+                request.operation_id.as_str(),
+            )?;
+            receipt.status = Status::Deleted;
+            receipt.outcome = Some("committed".into());
+            receipt.returned_ids = vec![*id];
+            receipt.searched_placements = vec![placement.to_string()];
+            let verified =
+                store::open_strict_readonly(database, Duration::from_secs(5)).and_then(|reader| {
+                    let result = crate::revision::authorized_result(
+                        &reader,
+                        repository,
+                        request.operation_id.as_str(),
+                    )?;
+                    Ok(result
+                        .is_some_and(|(code, revision)| code == "committed" && revision.is_none())
+                        && store::memory_by_id(&reader, *id)?.is_none())
+                });
+            if !verified.is_ok_and(|verified| verified) {
+                unverified(receipt);
+            }
+            // Forget must not recreate an activity reference that it just removed.
+            return Ok(None);
+        }
+        Command::Revise { change } => {
+            anyhow::ensure!(
+                change.operation_id == request.operation_id.as_str(),
+                "operation ID does not match request"
+            );
+            let (result, replayed) =
+                crate::revision::revise_observed(connection, Some(repository), change)?;
+            receipt.status = Status::Updated;
+            receipt.outcome = Some("committed".into());
+            receipt.returned_ids = vec![change.memory_id];
+            receipt.searched_placements = vec![change.placement.to_string()];
+            receipt.revision_result = Some(result.clone());
+            let verified =
+                store::open_strict_readonly(database, Duration::from_secs(5)).and_then(|reader| {
+                    super::validate_placement(&reader, repository, &change.placement)?;
+                    crate::revision::result(
+                        &reader,
+                        change.memory_id,
+                        &change.placement,
+                        &change.operation_id,
+                    )
+                });
+            if !verified.is_ok_and(|verified| verified.as_ref() == Some(&result)) {
+                unverified(receipt);
+            }
+            if replayed {
                 return Ok(None);
             }
-            receipt.status = Status::Deleted;
-            (
-                WriteAction::Forget,
-                WriteStatus::Deleted,
-                vec![*id],
-                vec![placement],
-            )
+            return Ok(Some(ActivityDetail::Write(WriteActivity {
+                action: WriteAction::Revise,
+                status: WriteStatus::Updated,
+                memory_ids: vec![change.memory_id],
+                placements: vec![change.placement.clone()],
+            })));
         }
         Command::Transfer {
             action,
@@ -109,7 +205,7 @@ pub(super) fn execute(
                 store::CopyMoveAction::Move => Status::Updated,
             };
             if replayed {
-                materialize(connection, receipt);
+                materialize(database, repository, to, receipt);
                 receipt.activity_status = "not_requested".into();
                 receipt.warning =
                     Some("committed transfer replay; activity history may be unavailable".into());
@@ -135,8 +231,12 @@ pub(super) fn execute(
     for target in &mut receipt.targets {
         target.placements = receipt.searched_placements.clone();
     }
-    if !matches!(action, WriteAction::Forget) {
-        materialize(connection, receipt);
+    receipt.outcome = Some("committed".into());
+    if let Some(destination) = placements.last() {
+        if action == WriteAction::Remember {
+            verify_result(database, repository, destination, ids[0], 1, receipt);
+        }
+        materialize(database, repository, destination, receipt);
     }
     Ok(Some(ActivityDetail::Write(WriteActivity {
         action,
@@ -146,12 +246,58 @@ pub(super) fn execute(
     })))
 }
 
-fn materialize(connection: &Connection, receipt: &mut Receipt) {
+fn unverified(receipt: &mut Receipt) {
+    receipt.outcome = Some("committed_unverified".into());
+    receipt.warn("core committed; exact readback unavailable; query the operation result".into());
+}
+
+fn verify_result(
+    database: &Path,
+    repository: &crate::scope::RepositoryId,
+    placement: &PlacementId,
+    id: i64,
+    expected_revision: i64,
+    receipt: &mut Receipt,
+) {
+    let verified =
+        store::open_strict_readonly(database, Duration::from_secs(5)).and_then(|reader| {
+            super::validate_placement(&reader, repository, placement)?;
+            crate::revision::result(&reader, id, placement, &receipt.operation_id)
+        });
+    match verified {
+        Ok(Some(result)) if result.revision == expected_revision => {
+            receipt.revision_result = Some(result)
+        }
+        _ => unverified(receipt),
+    }
+}
+
+fn materialize(
+    database: &Path,
+    repository: &crate::scope::RepositoryId,
+    placement: &PlacementId,
+    receipt: &mut Receipt,
+) {
     let Some(id) = receipt.returned_ids.first() else {
         return;
     };
-    match store::memory_by_id(connection, *id) {
-        Ok(Some(memory)) => receipt.results.push(crate::receipt::MemoryResult {
+    let exact = || -> Result<_> {
+        let reader = store::open_strict_readonly(database, Duration::from_secs(5))?;
+        let snapshot = reader;
+        super::validate_placement(&snapshot, repository, placement)?;
+        let memory = store::memory_by_id(&snapshot, *id)?
+            .filter(|row| row.placement == placement.to_string());
+        memory
+            .map(|memory| {
+                Ok((
+                    memory,
+                    crate::revision::read_metadata(&snapshot, *id, placement)?,
+                ))
+            })
+            .transpose()
+    };
+    match exact() {
+        Ok(Some((memory, revision))) => receipt.results.push(crate::receipt::MemoryResult {
             memory,
             source_order: 0,
             visibility: "visible".into(),
@@ -162,6 +308,7 @@ fn materialize(connection: &Connection, receipt: &mut Receipt) {
                 .collect(),
             shadowed_by: None,
             applicability: None,
+            revision: Some(revision),
         }),
         Ok(None) => {
             receipt.warning =

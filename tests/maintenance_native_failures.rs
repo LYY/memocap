@@ -29,10 +29,10 @@ fn complete_participant_source_and_dependency_conflicts_never_produce_activity()
 }
 
 #[test]
-fn transaction_failures_roll_back_survivor_and_prior_deletions_without_activity() {
+fn transaction_failures_roll_back_survivor_and_prior_supersedes_without_activity() {
     for failure in ["ABORT", "ROLLBACK", "IGNORE"] {
         let fixture = Fixture::new();
-        fixture.connection.execute_batch(&format!("CREATE TRIGGER fail_merge BEFORE DELETE ON memories WHEN old.id=3 BEGIN SELECT RAISE({failure}{}); END;", if failure == "IGNORE" { "" } else { ",'injected'" })).unwrap();
+        fixture.connection.execute_batch(&format!("CREATE TRIGGER fail_merge BEFORE INSERT ON memory_revisions WHEN new.memory_id=3 BEGIN SELECT RAISE({failure}{}); END;", if failure == "IGNORE" { "" } else { ",'injected'" })).unwrap();
         let originals: Vec<_> = (1..=3).map(|id| fixture.snapshot(id)).collect();
 
         let receipt = fixture.maintain(json!({"action":"merge","survivor":originals[0],"sources":[originals[1],originals[2]],"content":"replacement"}), vec![]);

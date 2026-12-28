@@ -1,59 +1,53 @@
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::scope::PlacementId;
+use crate::{revision::LifecycleState, scope::PlacementId};
 
 use super::super::{memory_from_row, placement_parts, Memory};
 
-pub(super) fn recalled_memories(
+pub(crate) const CURRENT_STATE: &str =
+    "(SELECT state FROM memory_revisions WHERE memory_id=m.id ORDER BY revision DESC LIMIT 1)";
+
+pub(crate) fn memory_in_state(
     connection: &Connection,
+    id: i64,
     placement: &PlacementId,
-    prepared: &str,
-    kind: Option<&str>,
-) -> Result<Vec<Memory>> {
-    let (placement_kind, repository_id, domain_id) = placement_parts(placement);
-    let mut statement = connection.prepare(
-        "SELECT m.id, m.content, m.kind, m.tags, m.created_at, m.updated_at, m.scope, m.topic_key,
-                m.placement_kind, m.repository_id, m.domain_id
-         FROM memories_fts f
-         JOIN memories m ON m.id = f.rowid
-         WHERE memories_fts MATCH ?1
-           AND m.placement_kind = ?2
-           AND m.repository_id IS ?3
-           AND m.domain_id IS ?4
-           AND (?5 = '' OR m.kind = ?5)
-         ORDER BY bm25(memories_fts), m.created_at DESC, m.id DESC",
-    )?;
-    let rows = statement.query_map(
-        params![
-            prepared,
-            placement_kind,
-            repository_id,
-            domain_id,
-            kind.unwrap_or("")
-        ],
-        memory_from_row,
-    )?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    state: LifecycleState,
+) -> Result<Option<Memory>> {
+    let (kind, repository, domain) = placement_parts(placement);
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
+                        placement_kind, repository_id, domain_id
+                 FROM memories m
+                 WHERE id=?1 AND placement_kind=?2 AND repository_id IS ?3 AND domain_id IS ?4
+                   AND {CURRENT_STATE}=?5"
+            ),
+            params![id, kind, repository, domain, state.as_str()],
+            memory_from_row,
+        )
+        .optional()?)
 }
 
-pub(super) fn listed_memories(
+pub(crate) fn listed_memories(
     connection: &Connection,
     placement: &PlacementId,
+    state: LifecycleState,
 ) -> Result<Vec<Memory>> {
     let (placement_kind, repository_id, domain_id) = placement_parts(placement);
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare(&format!(
         "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
                 placement_kind, repository_id, domain_id
-         FROM memories
+         FROM memories m
          WHERE placement_kind = ?1
            AND repository_id IS ?2
            AND domain_id IS ?3
+           AND {CURRENT_STATE} = ?4
          ORDER BY created_at DESC, id DESC",
-    )?;
+    ))?;
     let rows = statement.query_map(
-        params![placement_kind, repository_id, domain_id],
+        params![placement_kind, repository_id, domain_id, state.as_str()],
         memory_from_row,
     )?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -64,6 +58,7 @@ pub(crate) fn listed_memories_page(
     connection: &Connection,
     placement: Option<&PlacementId>,
     kind: Option<&str>,
+    state: LifecycleState,
     limit: usize,
     offset: usize,
 ) -> Result<Vec<Memory>> {
@@ -72,26 +67,28 @@ pub(crate) fn listed_memories_page(
     let offset =
         i64::try_from(offset).map_err(|_| anyhow::anyhow!("memory offset exceeds SQLite range"))?;
     let mut statement = if placement.is_some() {
-        connection.prepare(
+        connection.prepare(&format!(
             "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
                     placement_kind, repository_id, domain_id
-             FROM memories
+             FROM memories m
              WHERE placement_kind = ?1
                AND repository_id IS ?2
                AND domain_id IS ?3
                AND (?4 = '' OR kind = ?4)
+               AND {CURRENT_STATE} = ?5
              ORDER BY updated_at DESC, id DESC
-             LIMIT ?5 OFFSET ?6",
-        )?
+             LIMIT ?6 OFFSET ?7",
+        ))?
     } else {
-        connection.prepare(
+        connection.prepare(&format!(
             "SELECT id, content, kind, tags, created_at, updated_at, scope, topic_key,
                     placement_kind, repository_id, domain_id
-             FROM memories
+             FROM memories m
              WHERE (?1 = '' OR kind = ?1)
+               AND {CURRENT_STATE} = ?2
              ORDER BY updated_at DESC, id DESC
-             LIMIT ?2 OFFSET ?3",
-        )?
+             LIMIT ?3 OFFSET ?4",
+        ))?
     };
     let rows = if let Some(placement) = placement {
         let (kind_name, repository_id, domain_id) = placement_parts(placement);
@@ -101,13 +98,17 @@ pub(crate) fn listed_memories_page(
                 repository_id,
                 domain_id,
                 kind.unwrap_or(""),
+                state.as_str(),
                 limit,
                 offset
             ],
             memory_from_row,
         )?
     } else {
-        statement.query_map(params![kind.unwrap_or(""), limit, offset], memory_from_row)?
+        statement.query_map(
+            params![kind.unwrap_or(""), state.as_str(), limit, offset],
+            memory_from_row,
+        )?
     };
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
@@ -118,14 +119,15 @@ pub(super) fn source_topics(
     placement: &PlacementId,
 ) -> Result<Vec<String>> {
     let (placement_kind, repository_id, domain_id) = placement_parts(placement);
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare(&format!(
         "SELECT DISTINCT topic_key
-         FROM memories
+         FROM memories m
          WHERE placement_kind = ?1
            AND repository_id IS ?2
            AND domain_id IS ?3
-           AND topic_key <> ''",
-    )?;
+           AND topic_key <> ''
+           AND {CURRENT_STATE} = 'active'",
+    ))?;
     let rows = statement.query_map(params![placement_kind, repository_id, domain_id], |row| {
         row.get::<_, String>(0)
     })?;

@@ -38,6 +38,7 @@ pub struct Provenance {
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub id: MemoryId,
+    pub revision: i64,
     #[serde(with = "ids")]
     pub placement: PlacementId,
     pub scope: String,
