@@ -1,5 +1,22 @@
 # Changelog
 
+## memocap 0.11.0 (Unreleased)
+
+- Review proposed memories in the local Workbench Inbox before they become
+  recallable. The optional agent Skill can suggest a verified lesson, but a
+  suggestion is not a save and does not enable background capture.
+- Correct a memory by exact placement and expected revision. History retains
+  earlier revisions; stale edits fail without overwriting newer content.
+  Archive and restore are separate from permanent deletion, which is CLI-only
+  and does not remove copies already present in backups.
+- Recall excludes ineligible records before ranking and applying budgets. Local
+  review statistics expose their denominators and observable gaps.
+- New databases use SQLite schema `2.4`. Back up the original database with a
+  WAL-aware method before explicitly preparing a supported `2.3` database.
+  Preparation may also prune expired activity after migration. Keep the original
+  backup and changes made after upgrade separately; installing an older binary
+  is not a database restore. Receipt format remains `1`.
+
 ## memocap 0.10.1
 
 - Return `404 not_found` for an activity detail operation with no matching rows.

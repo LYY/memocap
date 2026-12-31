@@ -21,7 +21,19 @@ impl Fixture {
             "reference source",
             "fourth record",
         ] {
-            connection.execute("INSERT INTO memories(content,created_at,updated_at) VALUES(?1,'created','updated')", [body]).unwrap();
+            memocap::store::remember_at(
+                &connection,
+                &memocap::scope::PlacementId::Universal,
+                body,
+                "context",
+                "",
+                memocap::store::RememberOptions {
+                    topic_key: None,
+                    force: true,
+                    overwrite_id: None,
+                },
+            )
+            .unwrap();
         }
         Self {
             directory,

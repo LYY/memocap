@@ -1,17 +1,19 @@
 import { connect, request, requests, WorkbenchError } from './api.js';
-import { memoryHash, problem, waiting } from './components.js';
+import { memoryHash, operationIdPattern, problem, waiting } from './components.js';
 import { memories } from './memories.js';
 import { search } from './search.js';
 import { activity } from './activity.js';
 import { analytics } from './analytics.js';
+import { inbox } from './inbox.js';
 
 const views = {
   memories: ['Memories', '01 / Library', 'Browse the original records in your local library.', memories],
   search: ['Search', '02 / Discovery', 'Find records by text and see which matches fit the result budget.', search],
   activity: ['Activity', '03 / Operation log', 'Verify a local operation from its recorded result and readback.', activity],
   analytics: ['Analytics', '04 / Observations', 'Explore observed outcomes, latency and gaps in coverage.', analytics],
+  inbox: ['Inbox', '05 / Review queue', 'Inspect suggested memories before they enter your local library.', inbox],
 };
-const state = { memories: {}, search: {}, activity: {}, analytics: {} };
+const state = { memories: {}, search: {}, activity: {}, analytics: {}, inbox: {} };
 const root = document.querySelector('#view');
 const title = document.querySelector('#view-title');
 const connection = document.querySelector('#connection');
@@ -24,6 +26,7 @@ function readRoute() {
   const [name, id, raw, ...rest] = location.hash.slice(1).split('/');
   if (!Object.hasOwn(views, name)) return { tab: 'memories' };
   if (!id && raw === undefined) return { tab: name };
+  if (name === 'inbox' && raw === undefined && operationIdPattern.test(id)) return { tab: name, id };
   if (name === 'memories' || name === 'search') {
     let placement;
     try { placement = decodeURIComponent(raw ?? ''); } catch { return { tab: name, invalid: true }; }
@@ -73,7 +76,9 @@ function renderRoute(force = false) {
   else {
     root.replaceChildren();
     current = mount({ root, state: state[next.tab], placements: library.placements, route: next,
-      go, openMemory, closeMemory, clearMemory: () => go(`#${next.tab}`, { replace: true }) });
+      go, openMemory, closeMemory, openCandidate: id => go(`#inbox/${id}`, {
+        openedDetail: !route.id || history.state?.openedDetail, replace: Boolean(route.id),
+      }), clearMemory: () => go(`#${next.tab}`, { replace: true }) });
   }
 }
 

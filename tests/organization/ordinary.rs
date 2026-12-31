@@ -69,19 +69,14 @@ fn ordinary_content_edit_preserves_organization_state() {
         )
         .unwrap();
 
-    store::remember_at(
-        &connection,
-        &PlacementId::Universal,
+    let edit = memocap::revision::RevisionRequest::edit(
+        id,
+        PlacementId::Universal,
+        1,
+        "ordinary-edit",
         "edited",
-        "decision",
-        "tag",
-        RememberOptions {
-            topic_key: None,
-            force: false,
-            overwrite_id: Some(id),
-        },
-    )
-    .unwrap();
+    );
+    memocap::revision::revise(&connection, &edit).unwrap();
 
     let edited = snapshot(&path, id);
     assert_eq!(edited["content"], "edited");

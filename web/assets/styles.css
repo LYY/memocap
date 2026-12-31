@@ -137,6 +137,7 @@ body { display: grid; grid-template-columns: var(--rail-width) minmax(0, 1fr); m
 .facts dt { color: var(--muted); font-size: var(--small); }
 .facts dd { margin: 0; }
 .section { border-block-start: var(--edge) solid var(--line); padding-block-start: var(--s4); }
+.comparison { grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--date-width)), 1fr)); }
 .pager { border-block-start: var(--edge) solid var(--line); padding: var(--s3); }
 .placement-list { display: grid; gap: var(--s1); margin: var(--s2) 0 0; padding-inline-start: var(--s4); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--s3); }
@@ -158,7 +159,7 @@ summary { cursor: pointer; color: var(--accent); font-weight: 650; padding-block
 @media (max-width: 900px) {
   body { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .rail { position: static; min-block-size: auto; gap: var(--s3); padding: var(--s3) var(--s4); }
-  .rail nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .rail nav { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .rail nav a { justify-content: center; padding-inline: var(--s1); font-size: var(--small); }
   .rail nav a span, .rail-footer { display: none; }
   #workspace { padding-inline: var(--s4); }

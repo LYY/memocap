@@ -1,7 +1,7 @@
 mod support;
 
 use rusqlite::{Connection, OpenFlags};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     fs,
     io::ErrorKind,
@@ -25,7 +25,7 @@ fn count_memories(fixture: &Fixture) -> i64 {
         .unwrap()
 }
 
-fn assert_exact_read(fixture: &Fixture, cwd: &Path, id: i64, expected: (&str, &str)) {
+fn assert_exact_read(fixture: &Fixture, cwd: &Path, id: i64, expected: (&str, &str)) -> Value {
     let (origin, body) = expected;
     let receipt = fixture.json(
         cwd,
@@ -38,6 +38,31 @@ fn assert_exact_read(fixture: &Fixture, cwd: &Path, id: i64, expected: (&str, &s
     assert_eq!(memory["id"], id);
     assert_eq!(memory["placement"], origin);
     assert_eq!(memory["content"], body);
+    receipt["results"][0].clone()
+}
+
+fn revise(fixture: &Fixture, cwd: &Path, exact: &Value, body: &str, key: &str) -> Value {
+    let output = fixture.input(
+        cwd,
+        &[
+            "revise",
+            &exact["memory"]["id"].to_string(),
+            "--placement",
+            exact["memory"]["placement"].as_str().unwrap(),
+            "--expected-revision",
+            &exact["revision"].to_string(),
+            "--expected-hash",
+            exact["content_hash"].as_str().unwrap(),
+            "--action",
+            "edit",
+            "--operation-id",
+            key,
+            "--json",
+        ],
+        &json!({"reason":"explicit synthetic correction", "body":body}),
+    );
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn preflight(program: &str, home: &Path) -> Command {
@@ -163,29 +188,21 @@ fn activity_failure_preserves_committed_insert_and_same_id_update() {
     assert_eq!(inserted["returned_ids"], serde_json::json!([id]));
     assert_eq!(inserted["activity_status"], "failed");
     assert!(inserted["warning"].is_string());
-    assert_exact_read(&fixture, repo, id, (TRIAL, original));
+    let exact = assert_exact_read(&fixture, repo, id, (TRIAL, original));
     assert_eq!(count_memories(&fixture), before + 1);
 
     // A distinct, explicitly targeted update, not a replay of the insert.
     let revised = "activity failure: revised synthetic receipt";
-    let updated = fixture.json(
-        repo,
-        &[
-            "remember",
-            revised,
-            "--id",
-            &id.to_string(),
-            "--domain",
-            "trial",
-            "--json",
-        ],
-        true,
-    );
+    let key = "00000000-0000-4000-8000-000000000011";
+    let updated = revise(&fixture, repo, &exact, revised, key);
     assert_eq!(updated["status"], "updated");
     assert_eq!(updated["returned_ids"], serde_json::json!([id]));
     assert_eq!(updated["activity_status"], "failed");
     assert!(updated["warning"].is_string());
-    assert_exact_read(&fixture, repo, id, (TRIAL, revised));
+    let read = assert_exact_read(&fixture, repo, id, (TRIAL, revised));
+    assert_eq!(read["revision"], 2);
+    let result = fixture.json(repo, &["operation", "result", key, "--json"], true);
+    assert_eq!(result["revision_result"], updated["revision_result"]);
     assert_eq!(count_memories(&fixture), before + 1);
 }
 
@@ -197,12 +214,12 @@ fn skill_saves_reads_and_updates_one_explicit_memory() {
     assert!(version.status.success(), "{version:?}");
     assert_eq!(
         String::from_utf8_lossy(&version.stdout).trim(),
-        "memocap 0.10.1"
+        "memocap 0.11.0"
     );
     let status = fixture.json(repo, &["status", "--read-only", "--json"], true);
     assert_eq!(status["status"], "ok");
     assert_eq!(status["inspection"]["core_status"], "ready");
-    assert_eq!(status["inspection"]["schema_version"], "2.3");
+    assert_eq!(status["inspection"]["schema_version"], "2.4");
     let scope = fixture.json(repo, &["scope", "resolve", "--json"], true);
     assert_eq!(scope["status"], "ok");
 
@@ -223,13 +240,16 @@ fn skill_saves_reads_and_updates_one_explicit_memory() {
     assert_eq!(read["results"][0]["memory"]["placement"], origin);
 
     let updated_body = format!("{body}；更新：{NEXT_STEP}");
-    let updated = fixture.json(
+    let updated = revise(
+        &fixture,
         repo,
-        &["remember", &updated_body, "--id", &id.to_string(), "--json"],
-        true,
+        &read["results"][0],
+        &updated_body,
+        "00000000-0000-4000-8000-000000000012",
     );
     assert_eq!(updated["status"], "updated");
     assert_eq!(updated["returned_ids"], serde_json::json!([id]));
+    assert_eq!(updated["revision_result"]["revision"], 2);
     assert_eq!(count_memories(&fixture), 7);
     let read_updated = fixture.json(
         repo,
@@ -240,6 +260,7 @@ fn skill_saves_reads_and_updates_one_explicit_memory() {
         read_updated["results"][0]["memory"]["content"],
         updated_body
     );
+    assert_eq!(read_updated["results"][0]["revision"], 2);
 }
 
 #[test]

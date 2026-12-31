@@ -9,11 +9,7 @@ fn readonly_missing_and_upgrade_paths_never_prepare_database() {
     assert_eq!(missing["error"]["code"], "not_initialized");
     assert!(!path.parent().unwrap().exists());
     let path = directory.path().join("current.db");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute_batch(include_str!("../fixtures/schema-2.2.sql"))
-        .unwrap();
-    drop(connection);
+    std::fs::write(&path, include_bytes!("../fixtures/v011/empty.sqlite")).unwrap();
     let before = std::fs::read(&path).unwrap();
     let (_current_directory, current_path, current) = database();
     insert(&current, "valid expected snapshot");

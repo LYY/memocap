@@ -1,6 +1,6 @@
 import { request, requests, WorkbenchError } from './api.js';
 import { PAGE_SIZE, node, p, heading, button, field, select, submit, time, waiting, empty,
-  problem, pager, table, utcInputs, utcRange, lastSevenDays } from './components.js';
+  problem, pager, table, utcInputs, utcRange, lastSevenDays, facts, mono, record, records, badge } from './components.js';
 import { activityRows, operationDetail, phases, label } from './activity.js';
 
 const roles = [['numerator', 'Numerator'], ['denominator', 'Denominator'], ['unknown', 'Unknown']];
@@ -22,6 +22,7 @@ export function analytics(context) {
   state.dates ??= lastSevenDays();
   let snapshot, chosen;
   const alerts = node('div', { role: 'status' });
+  const capture = node('section', { class: 'surface panel stack', 'aria-label': 'Capture statistics' });
   const body = node('div', { class: 'stack' });
   const drill = node('section', { class: 'surface panel stack', 'aria-label': 'Metric drilldown', hidden: '' });
   const drillTitle = node('h2', { tabindex: '-1' });
@@ -49,7 +50,7 @@ export function analytics(context) {
     }));
     return form;
   }
-  root.append(node('div', { class: 'surface panel stack' }, heading('Observation window'), filterForm()), alerts, body, drill);
+  root.append(node('div', { class: 'surface panel stack' }, heading('Observation window'), filterForm()), alerts, capture, body, drill);
   load();
   return { dispose: slots.close };
 
@@ -69,6 +70,9 @@ export function analytics(context) {
     alerts.replaceChildren(...(changed ? [p('Snapshot changed. The old drilldown was closed; refreshing the counts.', 'notice warning')] : []));
     body.replaceChildren(waiting('Loading analytics…'));
     const { from, to } = state.dates;
+    capture.replaceChildren(waiting('Loading capture statistics…'));
+    slots.run('capture', signal => request('capture/stats', { signal, query: { from: `${from}Z`, to: `${to}Z` } }),
+      data => capture.replaceChildren(captureView(data, go)), error => capture.replaceChildren(problem(error, load)));
     slots.run('analytics', signal => request('analytics', { signal, query: { from: `${from}Z`, to: `${to}Z` } }), data => {
       snapshot = data.snapshot;
       body.replaceChildren(aggregateView(data));
@@ -138,4 +142,45 @@ export function analytics(context) {
         coverage, p('Earliest and latest visible rows; gaps between them may be unobserved.', 'small muted'),
         node('p', { class: 'small muted' }, 'As of ', time(data.snapshot.as_of), `. ${data.coverage.notes.map(label).join(' · ')}`)));
   }
+}
+
+function captureView(data, go) {
+  const reviewed = item => item.status !== 'pending';
+  const all = () => true;
+  const rows = [
+    ['Accepted', 'Accepted', data.accepted_numerator, data.reviewed_denominator, item => item.status === 'accepted', reviewed],
+    ['Edited', 'Edited', data.edited_numerator, data.reviewed_denominator, item => item.status === 'edited', reviewed],
+    ['Rejected', 'Rejected', data.rejected_numerator, data.reviewed_denominator, item => item.status === 'rejected', reviewed],
+    ['Review coverage', 'Review coverage', data.coverage_numerator, data.coverage_denominator, reviewed, all],
+  ];
+  const result = node('section', { class: 'section stack', 'aria-label': 'Capture drilldown', hidden: '' });
+  let trigger;
+  function open(name, role, matches, button) {
+    trigger = button;
+    result.hidden = false;
+    const title = node('h3', { tabindex: '-1' }, `${name} · ${role}`);
+    render(0);
+    title.focus();
+    function render(offset, moveFocus = false) {
+      const items = matches.slice(offset, offset + PAGE_SIZE);
+      result.replaceChildren(node('div', { class: 'row spread' }, title, close),
+        items.length ? records(items.map(item => record(item.policy, node('span', { class: 'row small' },
+          badge(item.status), mono(item.placement), time(item.created_at)), () => go(`#inbox/${item.id}`), item.id)))
+          : empty('No retained candidates in this population', 'Choose another numerator or denominator.'),
+        pager({ items, offset, limit: PAGE_SIZE, total: matches.length, has_more: offset + items.length < matches.length },
+          next => render(next, true)));
+      if (moveFocus) (result.querySelector('.record') ?? title).focus();
+    }
+  }
+  const close = button('Close capture drilldown', () => { result.hidden = true; trigger?.focus(); });
+  const population = (name, role, n, predicate) => button(String(n), event => open(name, role, data.candidates.filter(predicate), event.currentTarget), 'table-button');
+  return node('div', { class: 'stack' }, heading('Capture review'),
+    p('Cohort: retained candidates created in the selected UTC window, grouped by current review status.', 'small muted'),
+    facts([['From (inclusive)', time(data.from)], ['To (exclusive)', time(data.to)],
+      ['Policies', data.policies.join(', ') || 'None observed'], ['Pending', population('Pending', 'candidates', data.pending, item => item.status === 'pending')]]),
+    table('Retained capture populations', ['Outcome', node('abbr', { title: 'Numerator' }, 'Num.'), node('abbr', { title: 'Denominator' }, 'Den.'), 'Rate'], rows.map(([label, name, num, den, numerator, denominator]) => [
+      label, population(name, 'numerator', num, numerator), population(name, 'denominator', den, denominator), den ? percent(num / den) : 'Unknown',
+    ])),
+    facts([['Trigger rate', 'Unknown'], ['Trigger gap', data.trigger_gap], ['Deletion gaps', data.deletion_gaps],
+      ['Population', 'Retained candidates only; deleted proposals are not reconstructed.']]), result);
 }

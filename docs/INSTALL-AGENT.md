@@ -8,8 +8,9 @@ for the human guide.
 
 ## Native binary
 
-Install the native `memocap` 0.10.1 binary using the native release for the
-supported platform. The native CLI does not require npm, a package manager, a
+Install the native `memocap` binary for the selected published tag and
+supported platform. The v0.11.0 contract below describes a candidate, not an
+available release. The native CLI does not require npm, a package manager, a
 host plugin, credentials, or a managed host configuration.
 
 ## Optional skill
@@ -18,14 +19,14 @@ From the same GitHub tag, copy only `skills/memocap/SKILL.md` to the skill
 location documented by your omo installation, retaining the skill name
 `memocap`. This is a documented copy operation, not an automatic installer.
 It does not modify host configuration, install a host integration, inject
-memories, or change the database. Task 7 verifies the effective omo skill path
-in an isolated host session. No host installation is required to use the
-native CLI itself.
+memories, or change the database. Verify the effective Skill path in an
+isolated host session. No host installation is required to use the native CLI
+itself.
 
-The skill checks `memocap --version` and
+The v0.11 Skill checks `memocap --version` and
 `memocap status --read-only --json` before any memory operation. It continues
-only for version `0.10.1` and a successful receipt with `status: "ok"`,
-`inspection.core_status: "ready"`, and `inspection.schema_version: "2.3"`.
+only for version `0.11.0` and a successful receipt with `status: "ok"`,
+`inspection.core_status: "ready"`, and `inspection.schema_version: "2.4"`.
 A missing database can return `status: "ok"` with
 `inspection.core_status: "not_initialized"` and a null schema version;
 the read-only check does not create it. If preflight does not pass, the skill
@@ -40,8 +41,12 @@ perform migration, cleanup, or a CLI write.
 
 ## Limits
 
-The skill uses explicit CLI calls and exact placement readback. It does not
-support automatic capture, host dual writes, automatic migration or upgrade,
-file searching as a replacement for memory recall, implicit deletion, or
-credentials and history from another host. See `skills/memocap/SKILL.md` for
-the CLI contract.
+The skill uses explicit CLI calls, exact placement readback, and revision-aware
+updates with an expected revision. It can propose a verified lesson for review
+but does not approve the proposal or save it on the user's behalf. A host
+without reliable events is limited to in-session suggestions and explicit
+learning. Stop suggestions on request; report already-committed proposals
+without undoing them. The Skill does not support background capture, host dual
+writes, automatic migration or upgrade, file searching as a replacement for
+memory recall, implicit deletion, or credentials and history from another
+host. See `skills/memocap/SKILL.md` for the CLI contract.

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     discovery::Discovery,
     inventory,
+    revision::LifecycleState,
     scope::PlacementId,
     store::{self, MatchMode, Memory, RecallOptions},
 };
@@ -58,6 +59,8 @@ pub struct WorkbenchRead {
 pub struct PlacementCount {
     pub placement: String,
     pub count: i64,
+    pub recommendable_count: i64,
+    pub states: inventory::LifecycleCounts,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +86,8 @@ pub struct MemoryListItem {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryDetail {
     pub memory: MemoryJson,
+    pub state: LifecycleState,
+    pub applicability: crate::receipt::Applicability,
     pub repository_context: Option<serde_json::Value>,
     pub provenance: Option<serde_json::Value>,
 }
@@ -147,7 +152,7 @@ impl WorkbenchRead {
         Ok("ready")
     }
 
-    fn connection(&self) -> Result<rusqlite::Connection, ReadError> {
+    pub(crate) fn connection(&self) -> Result<rusqlite::Connection, ReadError> {
         let (connection, version) = store::strict_snapshot(&self.db_path, Duration::from_secs(5))
             .map_err(|e| {
             // SQLite reports CANTOPEN for both missing files and denied access.
@@ -182,6 +187,8 @@ impl WorkbenchRead {
                     .map(|r| PlacementCount {
                         placement: r.placement,
                         count: r.count,
+                        recommendable_count: r.recommendable_count,
+                        states: r.states,
                     })
                     .collect()
             })
@@ -195,6 +202,28 @@ impl WorkbenchRead {
         limit: Option<usize>,
         offset: usize,
     ) -> Result<Page<MemoryListItem>, ReadError> {
+        self.list_selected(placement, kind, LifecycleState::Active, limit, offset)
+    }
+
+    pub fn list_by_state(
+        &self,
+        placement: &str,
+        kind: Option<&str>,
+        state: LifecycleState,
+        limit: Option<usize>,
+        offset: usize,
+    ) -> Result<Page<MemoryListItem>, ReadError> {
+        self.list_selected(Some(placement), kind, state, limit, offset)
+    }
+
+    pub(crate) fn list_selected(
+        &self,
+        placement: Option<&str>,
+        kind: Option<&str>,
+        state: LifecycleState,
+        limit: Option<usize>,
+        offset: usize,
+    ) -> Result<Page<MemoryListItem>, ReadError> {
         let limit = checked_limit(limit)?;
         let offset = checked_offset(offset)?;
         let c = self.connection()?;
@@ -204,6 +233,7 @@ impl WorkbenchRead {
             &c,
             placement.as_ref(),
             kind,
+            state,
             limit.checked_add(1).ok_or_else(|| invalid("limit"))?,
             offset,
         )
@@ -223,16 +253,25 @@ impl WorkbenchRead {
     }
 
     pub fn detail(&self, id: i64, placement: &str) -> Result<MemoryDetail, ReadError> {
+        self.detail_by_state(id, placement, LifecycleState::Active)
+    }
+
+    pub fn detail_by_state(
+        &self,
+        id: i64,
+        placement: &str,
+        state: LifecycleState,
+    ) -> Result<MemoryDetail, ReadError> {
         if id <= 0 {
             return Err(invalid("id"));
         }
-        let placement = parse_placement(Some(placement))?;
+        let placement: PlacementId = placement.parse().map_err(|_| invalid("placement"))?;
         let c = self.connection()?;
-        let memory = store::memory_by_id(&c, id)
+        let memory = store::memory_in_state(&c, id, &placement, state)
             .map_err(db_error)?
-            .filter(|m| m.placement == placement.as_ref().unwrap().to_string())
             .ok_or_else(|| error(ReadErrorCode::NotFound, "memory not found"))?;
-        detail_with_metadata(&c, memory)
+        let related_in_scope = |source: &PlacementId| source == &placement;
+        detail_with_metadata(&c, memory, state, related_in_scope)
     }
 
     pub fn search(
@@ -299,7 +338,16 @@ impl WorkbenchRead {
             returned_ids,
             results: matches
                 .into_iter()
-                .map(|entry| detail_with_metadata(&c, entry.memory))
+                .map(|entry| {
+                    detail_with_metadata(&c, entry.memory, LifecycleState::Active, |source| {
+                        match &placements {
+                            Discovery::Library => true,
+                            Discovery::Origins { placements } => {
+                                placements.as_slice().contains(source)
+                            }
+                        }
+                    })
+                })
                 .collect::<Result<Vec<_>, _>>()?,
             truncated,
             truncation_reason: reason,
@@ -329,6 +377,8 @@ impl From<Memory> for MemoryJson {
 fn detail_with_metadata(
     connection: &rusqlite::Connection,
     memory: Memory,
+    state: LifecycleState,
+    related_in_scope: impl FnOnce(&PlacementId) -> bool,
 ) -> Result<MemoryDetail, ReadError> {
     let id = memory.id;
     let repository_context =
@@ -344,14 +394,21 @@ fn detail_with_metadata(
         };
     Ok(MemoryDetail {
         memory: memory.into(),
+        state,
+        applicability: crate::receipt::Applicability::Unknown,
         repository_context,
-        provenance: provenance(connection, id)?,
+        provenance: if state == LifecycleState::Active {
+            provenance(connection, id, related_in_scope)?
+        } else {
+            None
+        },
     })
 }
 
 fn provenance(
     connection: &rusqlite::Connection,
     id: i64,
+    related_in_scope: impl FnOnce(&PlacementId) -> bool,
 ) -> Result<Option<serde_json::Value>, ReadError> {
     let row = connection
         .query_row(
@@ -385,6 +442,24 @@ fn provenance(
         ("universal", None, None) => "universal".to_owned(),
         _ => return Err(error(ReadErrorCode::Corrupt, "invalid memory provenance")),
     };
+    let placement: PlacementId = source_placement.parse().map_err(|_| {
+        error(
+            ReadErrorCode::Corrupt,
+            "invalid memory provenance placement",
+        )
+    })?;
+    if !related_in_scope(&placement)
+        || store::memory_in_state(
+            connection,
+            source_memory_id,
+            &placement,
+            LifecycleState::Active,
+        )
+        .map_err(db_error)?
+        .is_none()
+    {
+        return Ok(None);
+    }
     Ok(Some(serde_json::json!({
         "source_memory_id": source_memory_id.to_string(),
         "source_placement": source_placement,

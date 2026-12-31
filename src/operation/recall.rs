@@ -59,6 +59,7 @@ pub(super) fn execute(
             applicable_repositories: vec![],
             applicability: Some(Applicability::Unknown),
             shadowed_by: None,
+            revision: None,
         })
         .collect();
     receipt.returned_ids = receipt

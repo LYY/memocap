@@ -70,7 +70,11 @@ impl ActivityStore {
     }
 
     pub fn prepare(core_path: &Path) -> Result<Self> {
-        let mut store = Self::open(core_path)?;
+        let mut store = Self {
+            path: core_path.to_path_buf(),
+            connection: schema::prepare(core_path)?,
+            identity: workbench::FileIdentity::at(core_path)?,
+        };
         let transaction = store
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

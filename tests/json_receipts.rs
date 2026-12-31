@@ -1,5 +1,6 @@
 #[path = "support/observable.rs"]
 mod support;
+use std::{io::Write, process::Stdio};
 use support::Fixture;
 
 #[test]
@@ -11,12 +12,59 @@ fn receipts_distinguish_insert_update_reject_empty_and_parse_failure() {
         inserted["results"][0]["memory"]["content"],
         "unique receipt memory"
     );
-    let updated = f.json(
+    let obsolete = f.json(
         &["--json", "remember", "updated receipt memory", "--id", "1"],
+        false,
+    );
+    assert_eq!(obsolete["status"], "failed");
+    let id = inserted["returned_ids"][0].as_i64().unwrap();
+    let placement = inserted["results"][0]["memory"]["placement"]
+        .as_str()
+        .unwrap();
+    let mut child = f
+        .command(&[
+            "revise",
+            &id.to_string(),
+            "--placement",
+            placement,
+            "--expected-revision",
+            "1",
+            "--action",
+            "edit",
+            "--operation-id",
+            "00000000-0000-0000-0000-000000000001",
+            "--json",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"reason":"correct receipt memory","body":"updated receipt memory"}"#)
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let updated: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(updated["status"], "updated");
+    assert_eq!(updated["returned_ids"], serde_json::json!([id]));
+    assert_eq!(updated["revision_result"]["memory_id"], id);
+    assert_eq!(updated["revision_result"]["revision"], 2);
+    let read = f.json(
+        &["read", &id.to_string(), "--placement", placement, "--json"],
         true,
     );
-    assert_eq!(updated["status"], "updated");
-    assert_eq!(updated["returned_ids"], serde_json::json!([1]));
+    assert_eq!(
+        read["results"][0]["memory"]["content"],
+        "updated receipt memory"
+    );
     let rejected = f.json(&["remember", "updated receipt memory", "--json"], false);
     assert_eq!(rejected["status"], "rejected");
     let empty = f.json(&["recall", "unfindable", "--json"], true);
@@ -430,6 +478,18 @@ fn legacy_credential_copy_is_rejected_and_move_preserves_historical_content() {
         )
         .unwrap();
     let legacy_id = connection.last_insert_rowid();
+    connection
+        .execute(
+            "INSERT INTO memory_revisions(
+                memory_id,revision,summary,content,kind,tags,topic_key,placement_kind,
+                repository_id,domain_id,origin,applicability,evidence,verified_at,state,
+                reason,created_at,updated_at,replacement_memory_id,operation_id
+            ) SELECT id,1,'',content,kind,tags,topic_key,placement_kind,
+                repository_id,domain_id,'legacy_baseline',NULL,NULL,NULL,'active','legacy_baseline',
+                created_at,updated_at,NULL,NULL FROM memories WHERE id=?1",
+            [legacy_id],
+        )
+        .unwrap();
     drop(connection);
     f.json(&["scope", "domain", "create", "legacy", "--json"], true);
     f.json(&["scope", "domain", "attach", "legacy", "--json"], true);
@@ -520,6 +580,8 @@ fn legacy_credential_copy_is_rejected_and_move_preserves_historical_content() {
         true,
     );
     assert!(moved["error"].is_null());
+    assert_eq!(moved["returned_ids"], serde_json::json!([legacy_id]));
+    assert!(!moved.to_string().contains(secret));
     let connection = rusqlite::Connection::open(&f.database).unwrap();
     assert_eq!(
         connection
@@ -530,6 +592,22 @@ fn legacy_credential_copy_is_rejected_and_move_preserves_historical_content() {
             )
             .unwrap(),
         legacy_content
+    );
+    let revisions = connection
+        .prepare("SELECT revision, placement_kind, content FROM memory_revisions WHERE memory_id=?1 ORDER BY revision")
+        .unwrap()
+        .query_map([legacy_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        revisions,
+        vec![
+            (1, "universal".into(), legacy_content.clone()),
+            (2, "domain".into(), legacy_content),
+        ]
     );
     drop(connection);
 

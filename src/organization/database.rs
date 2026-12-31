@@ -59,7 +59,7 @@ pub(super) fn validate(connection: &Connection) -> Result<()> {
     match version {
         SchemaVersion {
             major: 2,
-            minor: 2 | 3,
+            minor: 3 | 4,
         } => {}
         _ => {
             return Err(Error::before(
@@ -75,7 +75,7 @@ pub(super) fn validate(connection: &Connection) -> Result<()> {
     if version.needs_upgrade() {
         return Err(Error::before(
             "upgrade_required",
-            "schema 2.2 requires normal authorized preparation to upgrade to 2.3",
+            "schema 2.3 requires `memocap activity prepare --json` to upgrade to 2.4",
         ));
     }
     Ok(())

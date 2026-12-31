@@ -1,7 +1,7 @@
 # Schema Versioning Contract
 
-This document defines the SQLite lifecycle contract for package `0.10.1`.
-Package `0.10.1`, database schema `2.3`, and receipt `format_version: 1` are
+This document defines the SQLite lifecycle contract for package `0.11.0`.
+Package `0.11.0`, database schema `2.4`, and receipt `format_version: 1` are
 independent identities. This contract does not claim that the package has been
 published.
 
@@ -11,7 +11,7 @@ published.
 stores memories and placements, activity events, and repository metadata and
 hints. The active schema does not use a separate `.activity.sqlite` database.
 
-Schema `2.3` retains nullable `memories.organized_at` with default `NULL`, introduced in schema `2.1`. A null
+Schema `2.4` retains nullable `memories.organized_at` with default `NULL`, introduced in schema `2.1`. A null
 value means the record is pending organization. A non-null value records a
 successful organization action. New records and copies start with `NULL`; moves
 and ordinary content edits preserve the existing value. The organization
@@ -49,19 +49,19 @@ main database. There is no blanket cleanup action.
 
 ## Opening and Inspection
 
-Read-write preparation creates a missing database directly at schema `2.3`.
-It upgrades only the exact supported schema `2.2` to `2.3`, as specified below.
-Schema `2.2` is the historical schema used by package `0.5.0`. Packages `0.6.0`,
-`0.7.0`, `0.7.1`, `0.8.0`, `0.9.0`, `0.9.1`, `0.10.0`, and `0.10.1` use schema `2.3`.
+Read-write preparation creates a missing database directly at schema `2.4`.
+It upgrades only the exact supported schema `2.3` to `2.4`, as specified below.
+Schema `2.3` is the legacy baseline used by package `0.10.1`; schema `2.2` is
+historical and is not upgraded by this package.
 
 `memocap status --read-only --json` inspects without running lifecycle
 transitions. Its successful format-1 receipt reports:
 
 - A missing main database as `core_status: not_initialized` with null schema
   version and visibility.
-- An exact schema `2.2` as `core_status: upgrade_needed` with version `2.2`; it
+- An exact schema `2.3` as `core_status: upgrade_needed` with version `2.3`; it
   does not perform migration.
-- A valid schema `2.3` as `core_status: ready` with the actual schema version
+- A valid schema `2.4` as `core_status: ready` with the actual schema version
   and visible-stack status.
 
 Schemas `2.1`, `2.0` and `1.0`, pre-versioned databases, unknown or future versions, malformed
@@ -73,31 +73,36 @@ prune retained activity, or write activity or repository hints.
 `memocap activity list/show` use SQLite read-only connections; they do not
 prepare the database and may fail when activity tables are absent. Ordinary
 memory commands such as `memocap list` use read-write access and can initialize
-a missing database or upgrade exact schema `2.2`. SQLite read-only connections
+a missing database, but refuse a legacy schema with an instruction to run
+`memocap activity prepare --json`. SQLite read-only connections
 may still coordinate WAL/SHM sidecars; this logical read-only contract does not
 promise zero filesystem-level activity. A WAL-backed database can be inspected
 without an owner-generated snapshot.
 
-`memocap activity prepare --json` explicitly prepares the local main database.
-It creates schema `2.3` or upgrades exact schema `2.2`, then prepares activity
-retention. Preparation can prune retained events.
+Ordinary read-write opens also never migrate a legacy database; they fail with
+an instruction to run `memocap activity prepare --json`.
 
-## The 2.2 to 2.3 Upgrade
+`memocap activity prepare --json` is the only migration entry point. It creates
+schema `2.4` for a missing database or upgrades the exact schema `2.3` once,
+then may run the existing activity-retention operation as a separate step.
+Preparation preserves an existing database's journal mode. The schema migration
+transaction itself never prunes retained events.
 
-The only supported migration is exact schema `2.2` to `2.3`. The historical
-package `0.5.0` schema has a closed `activity_events.phase` CHECK allowing only `write`,
-`recall`, `injection_prepared`, and `injection_observed`. Schema `2.3` adds
-`capture_review` to that closed set. The prior DDL is retained explicitly for
-validation and the real `2.2` fixture; inspection never silently substitutes a
-new definition for it.
+## The 2.3 to 2.4 Upgrade
 
-SQLite requires rebuilding this table to change its CHECK. The migration creates
-`activity_events_v23`, copies every activity column explicitly, drops the old
-table, renames the new table to `activity_events`, and recreates
-`activity_retention(category,started_at_ms DESC,sequence DESC)`. It preserves
-every sequence, operation/phase uniqueness, original `event_json` bytes, and
-recorded and started timestamp. It does not deserialize, normalize, reseed, or
-prune activity. Only this table and its required index are rebuilt.
+The only supported migration is exact schema `2.3` to `2.4`. It keeps every
+legacy table and row, then creates the strict `memory_revisions`, `candidates`,
+`mutation_results`, and `memory_links` tables. Every existing memory receives
+one active revision 1 with `origin='legacy_baseline'` and
+`reason='legacy_baseline'`. The old memory ID, content, provenance, operation
+ledger, FTS data, raw activity bytes, repository metadata, extension columns,
+extension rows, and unrelated extension objects remain unchanged.
+
+The migration does not deserialize, normalize, reseed, or prune activity. It
+does not import or delete an old `.activity.sqlite` file. Unknown dependencies,
+occupied new table names, changed required structures, malformed metadata, and
+objects that would make the migration unsafe are refused before any migration
+DDL.
 
 The migration advances `schema_metadata` and validates the resulting schema in
 the same transaction. It does not rebuild or reset core tables. Existing memory rows and IDs, content,
@@ -111,11 +116,12 @@ activity triggers, external references including foreign keys, views and trigger
 an occupied migration table name, and triggers on `schema_metadata` are refused
 before any DDL. The migration never drops an unrecognized dependency to proceed.
 
-Preparation enables foreign keys, starts `BEGIN IMMEDIATE`, and re-reads the
+Preparation enables foreign keys, obtains a WAL-aware backup of the exact
+validated 2.3 snapshot, starts `BEGIN IMMEDIATE`, and re-reads the
 schema while holding the write lock. The migration and target validation commit
 atomically. Failure rolls back the transaction. A competing opener rechecks the
 committed state instead of repeating the upgrade. A busy or lock failure is
-reported, never treated as a reset. Repeating preparation on valid schema `2.3`
+reported, never treated as a reset. Repeating preparation on valid schema `2.4`
 does not reapply the migration.
 
 Schemas `2.1`, `2.0` and `1.0` are not upgraded directly or through an intermediate schema. A
@@ -123,15 +129,13 @@ pre-versioned, malformed, unknown, future, different-major, or otherwise
 unsupported schema is refused without changing its rows or schema. There is no
 automatic reset, core-table rebuild, export/import, or fallback migration.
 
-When replacing the binary from package `0.8.0` to `0.9.1`, the installed CLI
-reports `ready`/`2.3`; after replacing it, the exact `0.9.1` CLI must
-independently report `ready`/`2.3` with activity ready. A valid ready `2.3`
-database needs no schema preparation for this package update; its database data
-remains unchanged. `memocap status --read-only --json` does not initialize,
-migrate, prune, or record activity. Exact schema `2.2` still reports
-`upgrade_needed` until separately authorized preparation. This immediate-prior
-binary update path does not promise old-binary interoperability or recovery of
-superseded installation formats.
+When replacing the binary from package `0.10.1` to `0.11.0`, a legacy `2.3`
+database reports `upgrade_needed` until the explicit preparation command runs;
+the new binary does not silently migrate it. A valid `2.4` database reports
+`ready` and remains unchanged by a repeated preparation. `memocap status
+--read-only --json` does not initialize, migrate, prune, or record activity.
+The old binary does not promise interoperability with schema `2.4`, and an old
+binary must never be used to overwrite a newer database.
 
 ## Organization Lifecycle
 
@@ -139,10 +143,10 @@ Organization is local-only. A legacy remote address configuration is rejected
 before local or network access; the feature does not add a network protocol.
 
 Organization page and read operations require an existing validated schema
-`2.3`. They do not initialize or migrate the database, write repository hints or
-activity, or prune retained rows. Schema `2.2` reports `upgrade_required` and is
+`2.4`. They do not initialize or migrate the database, write repository hints or
+activity, or prune retained rows. Schema `2.3` reports `upgrade_needed` and is
 not prepared by organization. Applying a confirmed group opens the existing
-validated `2.3` database and uses `BEGIN IMMEDIATE` to compare every participant
+validated `2.4` database and uses `BEGIN IMMEDIATE` to compare every participant
 and read-only dependency against its exact snapshot before writing.
 
 Each group commits or rolls back as one transaction. Keep changes only
@@ -190,23 +194,23 @@ If recording fails, the core result remains successful and the activity warning
 is reported separately. Never replay a committed memory operation to create a
 history entry. Inventory counts come from core rows, not activity history.
 
-Before upgrading schema `2.2`, make a backup with SQLite's backup API or another
-WAL-aware method. A raw file copy while WAL is active can omit committed data.
-A software version change is not backup restoration; never restore an older
-backup over newer data. Backup selection and restore are separate, explicit
-operations.
+Before upgrading schema `2.3`, the preparation command makes and independently
+validates a consistent backup with SQLite's WAL-aware backup API. A raw file
+copy while WAL is active can omit committed data. A software version change is
+not backup restoration; never restore an older backup over newer data. Backup
+selection and restore are separate, explicit operations.
 
 Historical semantic enrichment remains a separate, confirmed one-time operation.
 First use normal interfaces and explicitly confirmed paths whose
 resolved IDs match the existing scopes. If those interfaces are insufficient,
 propose one controlled operation with a concrete reviewable change list. This
-contract introduces no automatic filesystem scan, persistent backfill command,
-or persistent backfill command, and infers no identity from memory prose or old
+contract introduces no automatic filesystem scan or persistent backfill command,
+and infers no identity from memory prose or old
 hints.
 
 ## Compatibility Boundary
 
-Only schema `2.3` and the exact `2.2` to `2.3` upgrade are covered here. This
-document makes no promise about opening schema `2.3` with older binaries or
+Only schema `2.4` and the exact `2.3` to `2.4` upgrade are covered here. This
+document makes no promise about opening schema `2.4` with older binaries or
 reading future minor versions. Read [ADR-0001](adr/0001-single-database-compatible-evolution.md)
 for the decision history and current scope.

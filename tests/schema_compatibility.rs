@@ -36,6 +36,20 @@ fn current_fixture(path: &std::path::Path) -> Connection {
         .execute_batch(include_str!("fixtures/schema-2.2.sql"))
         .unwrap();
     connection
+        .execute_batch(
+            "PRAGMA writable_schema=ON;
+         UPDATE sqlite_schema
+         SET sql=replace(
+             sql,
+             'injection_observed',
+             'injection_observed' || char(39) || ',' || char(39) || 'capture_review'
+         )
+         WHERE name='activity_events';
+         PRAGMA writable_schema=OFF;
+         UPDATE schema_metadata SET minor=3;",
+        )
+        .unwrap();
+    connection
 }
 
 #[test]
@@ -45,7 +59,7 @@ fn new_store_has_activity_and_hints_in_the_same_main_database() {
 
     let connection = store::open(&path).unwrap();
 
-    assert_eq!(version(&connection), (2, 3));
+    assert_eq!(version(&connection), (2, 4));
     assert!(connection
         .prepare("SELECT organized_at FROM memories")
         .is_ok());
@@ -62,7 +76,7 @@ fn new_store_has_activity_and_hints_in_the_same_main_database() {
 }
 
 #[test]
-fn current_upgrade_preserves_all_business_rows_history_and_search() {
+fn upgrade_preserves_existing_rows() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("legacy.db");
     let connection = current_fixture(&path);
@@ -87,9 +101,10 @@ fn current_upgrade_preserves_all_business_rows_history_and_search() {
         .collect();
     drop(connection);
 
-    let upgraded = store::open(&path).unwrap();
+    drop(ActivityStore::prepare(&path).unwrap());
+    let upgraded = Connection::open(&path).unwrap();
 
-    assert_eq!(version(&upgraded), (2, 3));
+    assert_eq!(version(&upgraded), (2, 4));
     assert_eq!(
         upgraded
             .query_row(
@@ -130,14 +145,43 @@ fn readonly_current_reports_upgrade_without_ddl() {
 
     assert_eq!(inspected.core_status, "upgrade_needed");
     assert_eq!(inspected.activity_status, "upgrade_needed");
-    assert_eq!(inspected.schema_version.as_deref(), Some("2.2"));
+    assert_eq!(inspected.schema_version.as_deref(), Some("2.3"));
     assert!(inspected.visible.is_none());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[test]
+fn readonly_version_reports_ready_upgrade_needed_and_missing_without_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing.db");
+    let missing_inspected = inspection::inspect(&missing, &repository()).unwrap();
+    assert_eq!(missing_inspected.core_status, "not_initialized");
+    assert_eq!(missing_inspected.schema_version, None);
+    assert!(!missing.exists());
+
+    let current = directory.path().join("current.db");
+    let current_connection = store::open(&current).unwrap();
+    drop(current_connection);
+    let current_before = std::fs::read(&current).unwrap();
+    let current_inspected = inspection::inspect(&current, &repository()).unwrap();
+    assert_eq!(current_inspected.core_status, "ready");
+    assert_eq!(current_inspected.schema_version.as_deref(), Some("2.4"));
+    assert!(current_inspected.visible.is_some());
+    assert_eq!(std::fs::read(&current).unwrap(), current_before);
+
+    let legacy = directory.path().join("legacy.db");
+    drop(current_fixture(&legacy));
+    let legacy_before = std::fs::read(&legacy).unwrap();
+    let legacy_inspected = inspection::inspect(&legacy, &repository()).unwrap();
+    assert_eq!(legacy_inspected.core_status, "upgrade_needed");
+    assert_eq!(legacy_inspected.schema_version.as_deref(), Some("2.3"));
+    assert!(legacy_inspected.visible.is_none());
+    assert_eq!(std::fs::read(&legacy).unwrap(), legacy_before);
+}
+
+#[test]
 fn unsupported_versions_refuse_without_mutation() {
-    for (major, minor) in [(1, 0), (2, 0), (2, 1), (2, 4), (3, 0)] {
+    for (major, minor) in [(1, 0), (2, 0), (2, 1), (2, 5), (3, 0)] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("future.db");
         let connection = current_fixture(&path);
@@ -163,12 +207,54 @@ fn explicit_activity_preparation_upgrades_current_and_ignores_old_auxiliary() {
     let auxiliary = directory.path().join("legacy.db.activity.sqlite");
     std::fs::write(&auxiliary, b"old auxiliary is opaque").unwrap();
 
-    let prepared = ActivityStore::open(&path).unwrap();
+    let prepared = ActivityStore::prepare(&path).unwrap();
 
     assert_eq!(prepared.path(), path);
-    assert_eq!(version(&Connection::open(&path).unwrap()), (2, 3));
+    assert_eq!(version(&Connection::open(&path).unwrap()), (2, 4));
     assert_eq!(
         std::fs::read(auxiliary).unwrap(),
         b"old auxiliary is opaque"
+    );
+}
+
+#[test]
+fn upgrade_failure_is_atomic() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("legacy-invalid.db");
+    let connection = current_fixture(&path);
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys=OFF;
+         INSERT INTO memories(
+             id,content,created_at,updated_at,placement_kind,domain_id
+         ) VALUES(998,'orphaned upgrade input','before','before','domain','missing-domain');",
+        )
+        .unwrap();
+    drop(connection);
+    let before = std::fs::read(&path).unwrap();
+
+    assert!(matches!(
+        ActivityStore::prepare(&path),
+        Err(memocap::activity::ActivityError::Sqlite(error))
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(version(&connection), (2, 3));
+    assert!(connection
+        .query_row(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_revisions'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .is_err());
+    assert_eq!(
+        connection
+            .query_row("SELECT content FROM memories WHERE id=998", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+        "orphaned upgrade input"
     );
 }

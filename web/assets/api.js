@@ -1,10 +1,11 @@
 let csrf;
 
 export class WorkbenchError extends Error {
-  constructor(code, operationId) {
+  constructor(code, operationId, result) {
     super(code);
     this.code = code;
     this.operationId = operationId;
+    this.result = result;
   }
 }
 
@@ -36,8 +37,37 @@ export async function request(path, { query, body, signal } = {}) {
     if (signal?.aborted) throw error;
     throw new WorkbenchError('invalid_response');
   }
-  if (!response.ok) throw new WorkbenchError(result.code || `http_${response.status}`, result.operation_id);
+  if (!response.ok) throw new WorkbenchError(result.code || `http_${response.status}`, result.operation_id, result);
   return result;
+}
+
+export const pendingOperation = path => sessionStorage.getItem(`memocap-operation:${path}`);
+
+export async function checkOperation(path) {
+  const key = pendingOperation(path);
+  if (!key) return null;
+  try {
+    const result = await request(`operations/${key}`);
+    sessionStorage.removeItem(`memocap-operation:${path}`);
+    return result;
+  } catch {
+    throw new WorkbenchError('outcome_unknown', key);
+  }
+}
+
+export async function confirmOperation(path, body) {
+  if (pendingOperation(path)) return checkOperation(path);
+  const key = crypto.randomUUID();
+  sessionStorage.setItem(`memocap-operation:${path}`, key);
+  try {
+    const result = await request(path, { body: { ...body, operation_id: key } });
+    sessionStorage.removeItem(`memocap-operation:${path}`);
+    return result;
+  } catch (error) {
+    if (['network_error', 'invalid_response', 'outcome_unknown'].includes(error.code)) return checkOperation(path);
+    sessionStorage.removeItem(`memocap-operation:${path}`);
+    throw error;
+  }
 }
 
 export async function connect(signal) {

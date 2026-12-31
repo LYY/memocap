@@ -50,6 +50,41 @@ fn committed_task_survives_independent_ambiguity_variants() {
     let unambiguous = pre_save.copy_with_task();
     let (ambiguous, e) = pre_save.copy_with_conflict();
     let id = a.to_string();
+    let before_revision = pre_save.json(
+        &repos.console,
+        &["read", &id, "--placement", TRIAL, "--json"],
+        true,
+    );
+    let exact = &before_revision["results"][0];
+    let rejected = pre_save.input(
+        &repos.console,
+        &[
+            "revise",
+            &id,
+            "--placement",
+            TRIAL,
+            "--expected-revision",
+            &exact["revision"].to_string(),
+            "--expected-hash",
+            exact["content_hash"].as_str().unwrap(),
+            "--action",
+            "edit",
+            "--operation-id",
+            "123e4567-e89b-42d3-a456-426614174000",
+            "--json",
+        ],
+        &json!({"reason": 42, "body": "must not replace A"}),
+    );
+    assert!(!rejected.status.success(), "{rejected:?}");
+    let failure: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(failure["status"], "failed", "{failure}");
+    assert_eq!(failure["error"]["code"], "operation_failed", "{failure}");
+    let after_revision = pre_save.json(
+        &repos.console,
+        &["read", &id, "--placement", TRIAL, "--json"],
+        true,
+    );
+    assert_eq!(after_revision["results"][0], before_revision["results"][0]);
     for fixture in [&pre_save, &unambiguous, &ambiguous] {
         let read = fixture.json(
             &repos.console,
@@ -57,7 +92,7 @@ fn committed_task_survives_independent_ambiguity_variants() {
             true,
         );
         assert_eq!(read["format_version"], 1);
-        assert_eq!(read["package_version"], "0.10.1");
+        assert_eq!(read["package_version"], "0.11.0");
         assert_eq!(read["returned_ids"], json!([a]));
         let memory = &read["results"][0]["memory"];
         assert_eq!(memory["placement"], "domain:trial");
@@ -132,7 +167,7 @@ fn repository_identity_and_seed_placements_follow_synthetic_checkout() {
         );
     }
     let status = fixture.json(&repos.console, &["status", "--read-only", "--json"], true);
-    assert_eq!(status["inspection"]["schema_version"], "2.3");
+    assert_eq!(status["inspection"]["schema_version"], "2.4");
     println!("seed database: {}", fixture.database.display());
     for (name, id, placement, snippet) in [
         ("B", ids.b, benefits.as_str(), "生产 CreditPending"),

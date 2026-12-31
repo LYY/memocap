@@ -207,7 +207,7 @@ fn native_build_precedes_rust_tests_and_isolated_binary_checks() {
         "exec env -i PATH=\"$clean_path\" HOME=\"$home\" MEMOCAP_DB=\"$db\" \"$binary\" web",
         "grep -Eq '^http://127\\.0\\.0\\.1:[0-9]+$' <<< \"$origin\"",
         "curl --noproxy '*' --fail --silent --show-error \"$origin/\" | cmp - \"$repo_root/web/index.html\"",
-        "for asset in app.js api.js memories.js search.js activity.js analytics.js components.js styles.css; do",
+        "for asset in app.js api.js memories.js search.js activity.js analytics.js components.js inbox.js styles.css; do",
         "curl --noproxy '*' --fail --silent --show-error \"$origin/assets/$asset\" | cmp - \"$repo_root/web/assets/$asset\"",
         "-H 'sec-fetch-site: same-origin' -H 'x-memocap-request: 1' \"$origin/api/bootstrap\"",
         "grep -Eq '^\\{\"csrf\":\"[0-9a-f]{64}\"\\}$' <<< \"$bootstrap\"",

@@ -1,4 +1,5 @@
 use super::{database, reads, Action, Applied, ApplyRequest, Error, Group, Mode, Result, Snapshot};
+use crate::revision;
 use rusqlite::{params, Transaction, TransactionBehavior};
 use std::path::Path;
 
@@ -89,8 +90,11 @@ fn mutate(transaction: &Transaction<'_>, request: &ApplyRequest) -> Result<Postc
             (Action::Refine, Some(expected), vec![])
         }
         Group::Delete { expected } => {
-            delete(transaction, expected)?;
-            (Action::Delete, None, vec![expected.key()])
+            let _ = expected;
+            return Err(Error::conflict(
+                "confirmation_required",
+                "use forget preview and confirmation for permanent deletion",
+            ));
         }
         Group::Merge {
             survivor,
@@ -99,13 +103,31 @@ fn mutate(transaction: &Transaction<'_>, request: &ApplyRequest) -> Result<Postc
         } => {
             refine(transaction, survivor, content, &timestamp)?;
             for source in sources {
-                delete(transaction, source)?;
+                let id = i64::from(source.id);
+                let mut version = organization_version(transaction, source)?;
+                if version.state != "active" || version.replacement.is_some() {
+                    return Err(Error::conflict(
+                        "snapshot_conflict",
+                        "only active sources without a replacement can be merged",
+                    ));
+                }
+                let target = i64::from(survivor.id);
+                revision::link_replacement(transaction, id, target, "merged_into")
+                    .map_err(Error::rolled_back)?;
+                version.state = "superseded".to_owned();
+                version.replacement = Some(target);
+                revision::append(
+                    transaction,
+                    id,
+                    &source.placement,
+                    &version,
+                    "organize_merge_source",
+                    None,
+                    &timestamp,
+                )
+                .map_err(Error::rolled_back)?;
             }
-            (
-                Action::Merge,
-                Some(survivor),
-                sources.iter().map(Snapshot::key).collect(),
-            )
+            (Action::Merge, Some(survivor), vec![])
         }
     };
     let records = match survivor {
@@ -123,16 +145,39 @@ fn refine(
     content: &str,
     timestamp: &str,
 ) -> Result<()> {
+    let mut version = organization_version(transaction, expected)?;
+    if version.state != "active" {
+        return Err(Error::conflict(
+            "snapshot_conflict",
+            "only active memories can be refined",
+        ));
+    }
+    version.content = content.to_owned();
+    version.evidence = None;
+    version.verified_at = None;
     require_one_row(transaction.execute(
         "UPDATE memories SET content=?1,updated_at=?2,organized_at=?2 WHERE id=?3",
         params![content, timestamp, i64::from(expected.id)],
-    ))
+    ))?;
+    revision::append(
+        transaction,
+        i64::from(expected.id),
+        &expected.placement,
+        &version,
+        "organize_refine",
+        None,
+        timestamp,
+    )
+    .map_err(Error::rolled_back)?;
+    Ok(())
 }
 
-fn delete(transaction: &Transaction<'_>, expected: &Snapshot) -> Result<()> {
-    require_one_row(
-        transaction.execute("DELETE FROM memories WHERE id=?1", [i64::from(expected.id)]),
-    )
+fn organization_version(
+    transaction: &Transaction<'_>,
+    expected: &Snapshot,
+) -> Result<revision::Version> {
+    let id = i64::from(expected.id);
+    revision::current(transaction, id, &expected.placement).map_err(Error::rolled_back)
 }
 
 fn require_one_row(affected: rusqlite::Result<usize>) -> Result<()> {

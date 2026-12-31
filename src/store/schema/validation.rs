@@ -16,17 +16,25 @@ fn expected(events: &str) -> Result<Connection> {
 }
 
 pub(super) fn current(connection: &Connection) -> Result<()> {
-    against(connection, baseline::EVENTS)
+    let expected = expected(baseline::EVENTS)?;
+    expected.execute_batch(baseline::V24)?;
+    against(connection, &expected)
 }
 
-pub(super) fn prior(connection: &Connection) -> Result<()> {
-    against(connection, super::prior::EVENTS)
+pub(super) fn legacy(connection: &Connection) -> Result<()> {
+    let expected = expected(baseline::EVENTS)?;
+    against(connection, &expected)?;
+    ensure!(
+        structure::columns(connection, "activity_events")?.len()
+            == structure::columns(&expected, "activity_events")?.len(),
+        "unknown activity_events columns"
+    );
+    Ok(())
 }
 
-fn against(connection: &Connection, events: &str) -> Result<()> {
-    let expected = expected(events)?;
+fn against(connection: &Connection, expected: &Connection) -> Result<()> {
     let actual = structure::objects(connection)?;
-    for object in structure::objects(&expected)? {
+    for object in structure::objects(expected)? {
         let existing = actual
             .iter()
             .find(|actual| actual.name == object.name)
@@ -37,7 +45,13 @@ fn against(connection: &Connection, events: &str) -> Result<()> {
             object.name
         );
         if object.kind == "table" && !object.name.starts_with("memories_fts") {
-            table(connection, &expected, existing)?;
+            table(connection, expected, existing)?;
+            if matches!(
+                object.name.as_str(),
+                "memory_revisions" | "candidates" | "mutation_results" | "memory_links"
+            ) {
+                strict_table(connection, expected, existing)?;
+            }
         } else {
             ensure!(
                 lex::tokens(&existing.sql)? == lex::tokens(&object.sql)?,
@@ -45,7 +59,7 @@ fn against(connection: &Connection, events: &str) -> Result<()> {
                 object.name
             );
             if object.kind == "table" {
-                indexes(connection, &expected, &object.name)?;
+                indexes(connection, expected, &object.name)?;
             }
         }
     }
@@ -53,6 +67,35 @@ fn against(connection: &Connection, events: &str) -> Result<()> {
     ensure!(
         integrity == "ok",
         "database integrity check failed: {integrity}"
+    );
+    Ok(())
+}
+
+fn strict_table(actual: &Connection, expected: &Connection, object: &Object) -> Result<()> {
+    let expected_object: Object = structure::objects(expected)?
+        .into_iter()
+        .find(|candidate| candidate.name == object.name)
+        .with_context(|| format!("missing expected strict table {}", object.name))?;
+    ensure!(
+        lex::tokens(&object.sql)? == lex::tokens(&expected_object.sql)?,
+        "changed strict schema definition {}",
+        object.name
+    );
+    ensure!(
+        structure::columns(actual, &object.name)? == structure::columns(expected, &object.name)?,
+        "changed strict columns {}",
+        object.name
+    );
+    ensure!(
+        structure::foreign_keys(actual, &object.name)?
+            == structure::foreign_keys(expected, &object.name)?,
+        "changed strict foreign keys {}",
+        object.name
+    );
+    ensure!(
+        structure::indexes(actual, &object.name)? == structure::indexes(expected, &object.name)?,
+        "changed strict indexes {}",
+        object.name
     );
     Ok(())
 }

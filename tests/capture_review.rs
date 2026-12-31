@@ -91,10 +91,8 @@ fn prior_event_encoding_and_dedup_survive_upgrade() {
     original["detail"] = json!({"phase":"recall","metadata":{"status":"empty","searched_placements":[],"query_terms":[],"matched_ids":[],"returned_ids":[]}});
     let original: ActivityEvent = serde_json::from_value(original).unwrap();
     let encoded = serde_json::to_string(&original).unwrap();
+    std::fs::write(&path, include_bytes!("fixtures/v011/empty.sqlite")).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute_batch(include_str!("fixtures/schema-2.2.sql"))
-        .unwrap();
     connection
         .execute(
             "INSERT INTO activity_events VALUES(700,?1,'recall','read',?2,'unchanged',?3)",
@@ -107,7 +105,7 @@ fn prior_event_encoding_and_dedup_survive_upgrade() {
         .unwrap();
     drop(connection);
 
-    let mut store = ActivityStore::open(&path).unwrap();
+    let mut store = ActivityStore::prepare(&path).unwrap();
     assert_eq!(store.record(&original).unwrap(), RecordOutcome::Duplicate);
 
     let shown = store.show(&original.operation_id).unwrap();
@@ -119,11 +117,11 @@ fn prior_event_encoding_and_dedup_survive_upgrade() {
 #[test]
 fn cli_lists_and_shows_capture_after_prior_upgrade() {
     let fixture = support::Fixture::new();
-    let prior = rusqlite::Connection::open(&fixture.database).unwrap();
-    prior
-        .execute_batch(include_str!("fixtures/schema-2.2.sql"))
-        .unwrap();
-    drop(prior);
+    std::fs::write(
+        &fixture.database,
+        include_bytes!("fixtures/v011/empty.sqlite"),
+    )
+    .unwrap();
     let status = fixture.json(&["status", "--read-only", "--json"], true);
     assert_eq!(status["inspection"]["core_status"], "upgrade_needed");
     fixture.json(&["activity", "prepare", "--json"], true);

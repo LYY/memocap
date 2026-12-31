@@ -38,7 +38,7 @@ pub(crate) enum Command {
         /// Insert even if similar memories exist.
         #[arg(long)]
         force: bool,
-        /// Overwrite an existing memory by id.
+        /// Retired: use revise to update an existing memory.
         #[arg(long)]
         id: Option<i64>,
         /// Store in an attached domain.
@@ -80,6 +80,39 @@ pub(crate) enum Command {
         id: i64,
         #[arg(long)]
         placement: scope::PlacementId,
+        /// Explicitly inspect a lifecycle state in an authorized placement.
+        #[arg(long, value_enum, default_value = "active")]
+        state: memocap::revision::LifecycleState,
+    },
+    /// Revise one exact memory using a JSON change on stdin.
+    Revise {
+        id: i64,
+        #[arg(long)]
+        placement: scope::PlacementId,
+        #[arg(long)]
+        expected_revision: i64,
+        #[arg(long)]
+        expected_hash: Option<String>,
+        #[arg(long, value_enum)]
+        action: memocap::revision::RevisionAction,
+        #[arg(long)]
+        operation_id: scope::OperationId,
+    },
+    /// Read authorized historical revisions, newest first.
+    History {
+        id: i64,
+        #[arg(long)]
+        placement: scope::PlacementId,
+    },
+    /// Read a mutation result independently of activity history.
+    Operation {
+        #[command(subcommand)]
+        command: OperationCommand,
+    },
+    /// Propose and review redacted memory candidates.
+    Capture {
+        #[command(subcommand)]
+        command: CaptureCommand,
     },
     /// Show newest memories.
     List {
@@ -89,6 +122,9 @@ pub(crate) enum Command {
         offset: usize,
         #[arg(long, conflicts_with_all = ["domain", "universal"])]
         placement: Option<scope::PlacementId>,
+        /// Select a lifecycle state explicitly with --placement.
+        #[arg(long, value_enum, requires = "placement")]
+        state: Option<memocap::revision::LifecycleState>,
         /// Show only an attached domain.
         #[arg(long, conflicts_with = "universal")]
         domain: Option<scope::DomainId>,
@@ -96,9 +132,19 @@ pub(crate) enum Command {
         #[arg(long)]
         universal: bool,
     },
-    /// Delete one memory by ID.
+    /// Preview or confirm permanent deletion of one exact memory.
     Forget {
         id: i64,
+        #[arg(long, conflicts_with_all = ["domain", "universal"])]
+        placement: Option<scope::PlacementId>,
+        #[arg(long, conflicts_with_all = ["confirm", "expected_revision", "operation_id"])]
+        preview: bool,
+        #[arg(long, requires_all = ["expected_revision", "operation_id"])]
+        confirm: Option<String>,
+        #[arg(long, requires = "confirm")]
+        expected_revision: Option<i64>,
+        #[arg(long, requires = "confirm")]
+        operation_id: Option<scope::OperationId>,
         /// Delete only from an attached domain.
         #[arg(long, conflicts_with = "universal")]
         domain: Option<scope::DomainId>,
@@ -123,6 +169,38 @@ pub(crate) enum Command {
     },
     /// Serve the local read-only web workbench.
     Web,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum OperationCommand {
+    Result { operation_id: scope::OperationId },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CaptureCommand {
+    /// Read one redacted proposal from stdin.
+    Propose,
+    List {
+        #[arg(long, value_enum, default_value = "pending")]
+        state: memocap::candidate::State,
+    },
+    Show {
+        id: scope::OperationId,
+    },
+    /// Read the proposed review change from stdin.
+    Preview {
+        id: scope::OperationId,
+    },
+    /// Read a confirmed decision and its preview token from stdin.
+    Review {
+        id: scope::OperationId,
+    },
+    Stats {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+    },
 }
 
 #[derive(Subcommand)]

@@ -47,6 +47,7 @@ impl Fixture {
             .args(arguments)
             .current_dir(&self.repository)
             .env("MEMOCAP_DATA_DIR", &self.data)
+            .env("MEMOCAP_DB", self.database())
             .env("MEMOCAP_HOME", &self.home)
             .env_remove("MEMOCAP_ADDR")
             .env_remove("MEMOCAP_URL")
@@ -82,7 +83,11 @@ fn assert_success(output: &Output) {
 
 fn assert_failure(output: &Output, message: &str) {
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(message),
+        "expected {message:?}, got {stderr:?}"
+    );
 }
 
 fn saved_id(output: &Output) -> String {
@@ -231,6 +236,26 @@ fn copy_replays_once_then_move_retains_id_and_provenance() {
     assert_success(&moved);
     assert!(String::from_utf8_lossy(&moved.stdout).starts_with(&format!("moved #{copied_id}")));
     let database = rusqlite::Connection::open(fixture.database()).unwrap();
+    let revisions = database
+        .prepare("SELECT revision,placement_kind,applicability FROM memory_revisions WHERE memory_id=?1 ORDER BY revision")
+        .unwrap()
+        .query_map([copied_id.parse::<i64>().unwrap()], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        revisions,
+        vec![
+            (1, "domain".into(), Some("shared runtime guidance".into())),
+            (
+                2,
+                "universal".into(),
+                Some("shared runtime guidance".into())
+            ),
+        ]
+    );
     assert_eq!(
         database
             .query_row("SELECT COUNT(*) FROM memories", [], |row| row

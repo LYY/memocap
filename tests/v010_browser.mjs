@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,10 +19,11 @@ assert(skill, 'Set MEMOCAP_BROWSER_SKILL_ROOT to the installed browser skill roo
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 assert(!existsSync(evidence), 'Evidence directory must be new');
 mkdirSync(evidence, { recursive: true, mode: 0o700 });
-const dir = mkdtempSync(join(tmpdir(), 'memocap-v010-browser-'));
+const dir = realpathSync(mkdtempSync(join(tmpdir(), 'memocap-v010-browser-')));
 const db = join(dir, 'library.db');
 const backup = join(dir, 'backup.db');
-const env = { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: dir, MEMOCAP_DB: db };
+const env = { PATH: '/usr/bin:/bin', ...Object.fromEntries(['HOME', 'MEMOCAP_HOME', 'MEMOCAP_DATA_DIR', 'TMPDIR',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'].map(key => [key, dir])) };
 const HIGH = '9007199254740993';
 const query = 'v010syntheticquery';
 const credential = 'SYNTHETIC_CREDENTIAL_DO_NOT_DISCLOSE';
@@ -47,10 +48,17 @@ const git = (...argv) => {
   return p.stdout.toString().trim();
 };
 async function cli(...argv) {
-  const p = Bun.spawn([binary, ...argv], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+  const p = memocap(db, argv);
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   assert.equal(code, 0, redact(err + out));
   return out;
+}
+function memocap(path, argv) {
+  const parent = realpathSync(dirname(path));
+  assert(parent === dir || parent.startsWith(`${dir}/`));
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  assert(!file || file.isFile(), 'Fixture database must not be a symlink');
+  return Bun.spawn([binary, ...argv], { cwd: dir, env: { ...env, MEMOCAP_DB: path }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 }
 function sql(fn, path = db, readonly = false) {
   const conn = new Database(path, { readonly, safeIntegers: true });
@@ -58,6 +66,7 @@ function sql(fn, path = db, readonly = false) {
 }
 function snapshot(path = db) {
   return sql(c => {
+    assert.deepEqual(c.query('SELECT major,minor FROM schema_metadata').get(), { major: 2n, minor: 4n });
     const schema = c.query('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').all();
     const tables = Object.fromEntries(schema.filter(r => r.type === 'table').map(({ name }) => {
       const rows = c.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all();
@@ -97,6 +106,7 @@ async function createFixture() {
     assert.equal(reads.length, 3);
     const high = c.query("SELECT id FROM memories WHERE topic_key='long-original'").get().id;
     c.run('UPDATE memories SET id=? WHERE id=?', [BigInt(HIGH), high]);
+    assert.equal(c.run('UPDATE memory_revisions SET memory_id=? WHERE memory_id=?', [BigInt(HIGH), high]).changes, 1);
     // Keep the original newest for the first page; the other records exercise pagination.
     c.run('UPDATE memories SET updated_at=? WHERE id=?', [stamp(60000), BigInt(HIGH)]);
     assert.equal(c.query('SELECT id FROM memories ORDER BY updated_at DESC, id DESC LIMIT 1').get().id, BigInt(HIGH));
@@ -134,7 +144,7 @@ async function createFixture() {
 }
 
 async function startServer(path = db) {
-  const child = Bun.spawn([binary, 'web'], { cwd: dir, env: { ...env, MEMOCAP_DB: path }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+  const child = memocap(path, ['web']);
   const err = new Response(child.stderr).text();
   const reader = child.stdout.getReader();
   const server = { child, err, path, output: '' };
@@ -684,15 +694,18 @@ async function mobileCases() {
     await tab('search'); await field('query', query); await button('Search library'); await resultStatus(2, 2); await shot('mobile-search');
     await tab('activity'); await has('[aria-label="Activity results"]', '5 in this view'); await shot('mobile-activity');
     await tab('analytics'); await has('main', 'Metric populations'); await shot('mobile-analytics');
+    await tab('inbox'); await has('main', 'No proposals here'); await shot('mobile-inbox');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-view]').length), 5);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     unchanged(baseline, 'after-mobile');
-    return { viewport: [390, 844], tabs: 4 };
+    return { viewport: [390, 844], tabs: 5 };
   });
 }
 
 async function errorCases() {
   const missing = join(dir, 'missing.db'), upgrade = join(dir, 'upgrade.db'), corrupt = join(dir, 'corrupt.db'), unreadable = join(dir, 'unreadable.db');
-  sql(c => c.exec(readFileSync(join(repo, 'tests/fixtures/schema-2.2.sql'), 'utf8')), upgrade);
+  copyFileSync(join(repo, 'tests/fixtures/v011/empty.sqlite'), upgrade);
+  assert.deepEqual(sql(c => c.query('SELECT major,minor FROM schema_metadata').get(), upgrade, true), { major: 2n, minor: 3n });
   writeFileSync(corrupt, 'not a sqlite database'); copyFileSync(db, unreadable);
   for (const [path, code, title, status] of [[missing, 'not_initialized', 'Library not initialized', 200], [upgrade, 'upgrade_needed', 'Library upgrade required', 200], [corrupt, 'corrupt', 'Library could not be read safely', 503], [unreadable, 'unavailable', 'Library unavailable or access denied', 503]]) {
     await caseOf(`W01 real database error ${code}`, async () => {

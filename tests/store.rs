@@ -1,4 +1,5 @@
-use memocap::scope::ScopeId;
+use memocap::revision::{self, forget, RevisionAction, RevisionReceipt, RevisionRequest};
+use memocap::scope::{PlacementId, ScopeId};
 use memocap::store;
 
 fn scope_id(seed: char) -> ScopeId {
@@ -31,6 +32,32 @@ fn remember_scoped(
 
 fn dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
+}
+
+fn edit(
+    connection: &rusqlite::Connection,
+    id: i64,
+    placement: PlacementId,
+    content: &str,
+) -> RevisionReceipt {
+    revision::revise(
+        connection,
+        &RevisionRequest {
+            memory_id: id,
+            placement,
+            expected_revision: 1,
+            expected_hash: None,
+            operation_id: "123e4567-e89b-42d3-a456-426614174011".into(),
+            action: RevisionAction::Edit,
+            content: Some(content.into()),
+            reason: "correct the stored content".into(),
+            evidence: None,
+            target_memory_id: None,
+            target_revision: None,
+            restore_revision: None,
+        },
+    )
+    .unwrap()
 }
 
 fn schema_rows(connection: &rusqlite::Connection) -> Vec<(String, String, String, String)> {
@@ -123,8 +150,24 @@ fn delete_target() {
     let c = store::open(&d.path().join("db")).unwrap();
     let keep = store::remember(&c, "keep", "note", "", "global", false, None).unwrap();
     let drop = store::remember(&c, "drop", "note", "", "global", false, None).unwrap();
-    assert!(store::forget(&c, drop).unwrap());
-    assert!(!store::forget(&c, drop).unwrap());
+    assert!(store::forget(&c, drop).is_err());
+    assert_eq!(store::count(&c).unwrap(), 2);
+    let placement = PlacementId::Universal;
+    let preview = forget::preview(&c, drop, &placement).unwrap();
+    assert_eq!(store::count(&c).unwrap(), 2);
+    let confirm = || {
+        forget::confirm(
+            &c,
+            drop,
+            &placement,
+            preview.revision,
+            &preview.digest,
+            "123e4567-e89b-42d3-a456-426614174010",
+        )
+        .unwrap()
+    };
+    assert!(!confirm());
+    assert!(confirm());
     let listed = store::list(&c, 20).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, keep);
@@ -209,12 +252,15 @@ fn recall_kind_filter() {
 }
 
 #[test]
-fn overwrite_by_id() {
+fn revise_by_id_instead_of_overwriting_with_remember() {
     let d = dir();
     let c = store::open(&d.path().join("db")).unwrap();
     let id = store::remember(&c, "old", "note", "", "global", false, None).unwrap();
-    let saved = store::remember(&c, "new", "note", "t", "global", false, Some(id)).unwrap();
-    assert_eq!(saved, id);
+    assert!(store::remember(&c, "new", "note", "t", "global", false, Some(id)).is_err());
+    assert_eq!(store::list(&c, 20).unwrap()[0].content, "old");
+    let saved = edit(&c, id, PlacementId::Universal, "new");
+    assert_eq!(saved.memory_id, id);
+    assert_eq!(saved.revision, 2);
     assert_eq!(store::count(&c).unwrap(), 1);
     assert_eq!(store::list(&c, 20).unwrap()[0].content, "new");
 }
@@ -281,7 +327,9 @@ fn scoped_duplicate_and_destructive_operations_cannot_cross_scope() {
     // When
     let duplicate = remember_scoped(&c, &beta, "same content", None, false, None).unwrap_err();
     let overwrite = remember_scoped(&c, &beta, "changed", None, true, Some(alpha_id));
-    let deleted = store::forget_scoped(&c, &beta, alpha_id).unwrap();
+    let deleted = store::forget_scoped(&c, &beta, alpha_id);
+    let wrong_placement = beta.as_str().parse::<PlacementId>().unwrap();
+    let preview = forget::preview(&c, alpha_id, &wrong_placement).unwrap_err();
 
     // Then
     assert_eq!(
@@ -295,7 +343,11 @@ fn scoped_duplicate_and_destructive_operations_cannot_cross_scope() {
         vec![beta_id]
     );
     assert!(overwrite.is_err());
-    assert!(!deleted);
+    assert!(deleted.is_err());
+    assert_eq!(
+        preview.to_string(),
+        "memory not found in requested placement"
+    );
     assert_eq!(
         store::list_scoped(&c, &alpha, 20).unwrap()[0].content,
         "same content"
@@ -379,20 +431,21 @@ fn unicode_equivalent_scoped_topic_shadows_global_recall() {
 }
 
 #[test]
-fn empty_topics_do_not_shadow_and_overwrite_preserves_or_clears_topic() {
+fn empty_topics_do_not_shadow_and_revision_preserves_topic() {
     // Given
     let d = dir();
     let c = store::open(&d.path().join("db")).unwrap();
     let global = ScopeId::global();
     let alpha = scope_id('a');
-    remember_scoped(&c, &global, "global result", Some("topic"), true, None).unwrap();
+    let global_id =
+        remember_scoped(&c, &global, "global result", Some("topic"), true, None).unwrap();
     let id = remember_scoped(&c, &alpha, "local result", Some("topic"), true, None).unwrap();
-    remember_scoped(&c, &alpha, "local unkeyed result", Some("  "), true, None).unwrap();
+    let unkeyed =
+        remember_scoped(&c, &alpha, "local unkeyed result", Some("  "), true, None).unwrap();
+    let placement = alpha.as_str().parse::<PlacementId>().unwrap();
 
     // When
-    remember_scoped(&c, &alpha, "local updated result", None, true, Some(id)).unwrap();
-    let preserved = store::list_scoped(&c, &alpha, 20).unwrap();
-    remember_scoped(
+    assert!(remember_scoped(
         &c,
         &alpha,
         "local cleared result",
@@ -400,7 +453,12 @@ fn empty_topics_do_not_shadow_and_overwrite_preserves_or_clears_topic() {
         true,
         Some(id),
     )
-    .unwrap();
+    .is_err());
+    assert_eq!(
+        edit(&c, id, placement.clone(), "local updated result").revision,
+        2
+    );
+    let preserved = store::list_scoped(&c, &alpha, 20).unwrap();
     let recalled = store::recall_scoped(&c, &alpha, "result", 20, None, None).unwrap();
 
     // Then
@@ -421,11 +479,28 @@ fn empty_topics_do_not_shadow_and_overwrite_preserves_or_clears_topic() {
     );
     assert!(recalled
         .iter()
-        .any(|memory| memory.id == id && memory.topic_key.is_empty()));
+        .any(|memory| memory.id == id && memory.content == "local updated result"));
+    assert!(!recalled.iter().any(|memory| memory.id == global_id));
+    assert!(recalled
+        .iter()
+        .any(|memory| memory.id == unkeyed && memory.topic_key.is_empty()));
+    let preview = forget::preview(&c, id, &placement).unwrap();
+    assert!(!forget::confirm(
+        &c,
+        id,
+        &placement,
+        preview.revision,
+        &preview.digest,
+        "123e4567-e89b-42d3-a456-426614174012",
+    )
+    .unwrap());
+    let recalled = store::recall_scoped(&c, &alpha, "result", 20, None, None).unwrap();
+    assert!(recalled.iter().any(|memory| memory.id == global_id));
+    assert!(recalled.iter().any(|memory| memory.id == unkeyed));
 }
 
 #[test]
-fn creates_and_reopens_schema_2_3() {
+fn creates_and_reopens_schema_2_4() {
     // Given
     let d = dir();
     let database = d.path().join("db");
@@ -444,7 +519,7 @@ fn creates_and_reopens_schema_2_3() {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
             })
             .unwrap(),
-        (2, 3)
+        (2, 4)
     );
     assert_eq!(
         reopened

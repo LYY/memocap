@@ -2,7 +2,7 @@
 
 # memocap
 
-[Development guide](docs/DEVELOPMENT-GUIDE.md) · [Local core baseline](docs/LOCAL-CORE-BASELINE.md) · [Personal memory roadmap](docs/PERSONAL-MEMORY-ROADMAP.md). These proposals are in Chinese. The guide below covers the current version.
+[Development guide](docs/DEVELOPMENT-GUIDE.md) · [Local core baseline](docs/LOCAL-CORE-BASELINE.md) · [Personal memory roadmap](docs/PERSONAL-MEMORY-ROADMAP.md). These proposals are in Chinese. The guide below describes the v0.11.0 candidate, not a published release. Use `memocap --version` to check your installed binary.
 
 memocap is a local-first SQLite memory CLI. It stores explicit memories in
 repository, attached-domain, or universal placements, then recalls them across
@@ -48,7 +48,7 @@ for data locations, upgrades, backups, and recovery, and
 [the release trust contract](docs/RELEASE-TRUST.md) for release
 verification.
 
-## Local Workbench (v0.10)
+## Local Workbench
 
 ```sh
 memocap web
@@ -56,26 +56,30 @@ memocap web
 
 Open the printed `http://127.0.0.1:<port>` URL in your browser. The native
 binary serves all page assets; no Node.js, host, login, or pairing is needed.
-Use Memories, Search, Activity, and Analytics to inspect the selected library.
-Browsing and searching are read-only; Activity has a separate preview and
-confirmation flow for permanently clearing retained activity in a time range.
-It does not delete memories. Historical fields and diagnostics that were not
-recorded are shown as unknown. The Workbench does not yet edit memories.
+Use Inbox to review proposals, and Memories to correct records or inspect
+revision history. Check the exact placement, evidence and change before
+confirming. Browsing, searching and previews do not write memories; stale edits
+fail without overwriting newer content. Analytics shows observed counts and
+denominators, not unrecorded history. Activity's separate time-range clear
+deletes activity, not memories. Permanent memory deletion is CLI-only.
 
 This is a single-user loopback service, not an authenticated network service:
 trust local users and processes with access to the machine. Do not expose the
 port via a proxy or tunnel. Stop the server with Ctrl-C when finished. See
-[the installation guide](docs/INSTALL.md#local-workbench-v010) for details.
+[the installation guide](docs/INSTALL.md#local-workbench-v011) for details.
 
-## Optional agent Skill (v0.10)
+## Optional agent Skill
 
 For a supported agent host, manually copy `skills/memocap/SKILL.md` from the
 source tag matching your installed binary into a Skill directory recognized by
 that host. It guides explicit saves, independent readback, and alias-based
-continuation through the native CLI. It is optional, not an automatic capture
-service or a managed installation. Delete the manually copied `SKILL.md` to
-uninstall it; no memory data or host configuration is removed. See
-[copy and removal instructions](docs/INSTALL.md#optional-agent-skill-v010).
+continuation through the native CLI. It can suggest a verified lesson for Inbox
+review, but a suggestion is not a save. Without reliable host events, only
+in-session suggestions and explicit learning are available. It is optional,
+not a background capture service or a managed installation. Delete the
+manually copied `SKILL.md` to uninstall it; no memory data or host
+configuration is removed. See
+[copy and removal instructions](docs/INSTALL.md#optional-agent-skill-v011).
 
 ## Command matrix
 
@@ -87,15 +91,20 @@ Global `--repo <PATH>` selects a concrete repository instead of the working
 directory; repeat it for recall or `scope resolve`, up to eight targets. Alternatively use
 `--repository-id <ID>` for explicit ID-only selection, mutually exclusive with
 `--repo`. Writes have one target. Global `--json` returns a format-1 receipt for
-automation. Package version, core schema `2.3`, and receipt format `1` are
+automation. Package version, core schema `2.4`, and receipt format `1` are
 independent identities.
 
 ```text
-memocap remember [--type <TYPE>] [--tags <TAGS>] [--force] [--id <ID>] [--domain <DOMAIN> | --universal] [--topic <TOPIC>] <CONTENT>
+memocap remember [--type <TYPE>] [--tags <TAGS>] [--force] [--domain <DOMAIN> | --universal] [--topic <TOPIC>] <CONTENT>
 memocap recall [--match all|any] [--limit <LIMIT>] [--type <TYPE>] [--max-chars <MAX_CHARS>] [--library | --placement <PLACEMENT>...] [--domain <DOMAIN> | --universal] <QUERY>
-memocap read <ID> --placement <PLACEMENT>
-memocap list [--limit <LIMIT>] [--offset <OFFSET>] [--placement <PLACEMENT> | --domain <DOMAIN> | --universal]
-memocap forget [--domain <DOMAIN> | --universal] <ID>
+memocap read <ID> --placement <PLACEMENT> [--state <STATE>]
+memocap history <ID> --placement <PLACEMENT>
+memocap revise <ID> --placement <PLACEMENT> --expected-revision <REVISION> [--expected-hash <HASH>] --action <ACTION> --operation-id <UUID>
+memocap operation result <UUID>
+memocap capture <propose|list|show|preview|review|stats>
+memocap list [--limit <LIMIT>] [--offset <OFFSET>] [--placement <PLACEMENT> | --domain <DOMAIN> | --universal] [--state <STATE>]
+memocap forget <ID> --placement <PLACEMENT> --preview
+memocap forget <ID> --placement <PLACEMENT> --confirm <DIGEST> --expected-revision <REVISION> --operation-id <UUID>
 memocap organize <page|read|apply|maintain>
 memocap scope show
 memocap scope resolve --json
@@ -110,7 +119,7 @@ memocap scope move --id <ID> --from <PLACEMENT> --to <PLACEMENT> --yes [--operat
 memocap status [--read-only]
 memocap activity list [--writes] [--limit <LIMIT>] [--offset <OFFSET>] [--repository <ID>] [--session <ID>] [--operation <ID>]
 memocap activity show <OPERATION_ID>
-memocap activity prepare
+memocap activity prepare --json
 memocap web
 ```
 
@@ -127,8 +136,9 @@ explicitly. Repeat `--placement` to search only the exact listed origins, or use
 `--domain` or `--universal` for one exact origin. These filters are mutually
 exclusive and are never widened. Repository targets provide context and the
 default write origin, not a library-read boundary. By contrast, `list` without a
-selector uses the current visible stack. `forget` always targets one exact
-placement, with the repository as its default.
+selector uses the current visible stack; `list --state` requires exact
+`--placement`. Permanent deletion requires the exact placement, preview digest
+and revision, and does not remove backup copies.
 
 Old `memocap install/uninstall`, legacy scope syntax, OpenCode host plugins,
 launchers, setup installers, unversioned HTTP routes, the terminal menu, the
@@ -160,6 +170,50 @@ it and later bodies are omitted. CJK recall uses bounded overlapping lexical
 fragments against current memory text. This is lexical retrieval, not semantic
 ranking; semantic ranking is not part of this build.
 
+### Save, correct, and verify
+
+Run the following only against a fresh, isolated database: set `MEMOCAP_DB`
+to an unused absolute path in a scratch directory. The IDs below assume an
+empty library. To replace an existing record, use an exact read followed by
+`revise`, not the former `remember --id`. If confirmation is uncertain, use
+`operation result` and an exact read rather than replaying the write.
+
+<!-- example:v011-save-revise -->
+
+```sh
+: "${MEMOCAP_DB:?Set an isolated database path first}"
+memocap --json activity prepare
+memocap --json status --read-only
+memocap --json remember --universal 'Use the local fixture for smoke tests.'
+memocap --json read 1 --placement universal
+memocap --json revise 1 --placement universal --expected-revision 1 --action edit --operation-id 00000000-0000-4000-8000-000000000811 <<'MEMOCAP_JSON'
+{"reason":"clarify fixture access","body":"Use the read-only local fixture for smoke tests."}
+MEMOCAP_JSON
+memocap --json operation result 00000000-0000-4000-8000-000000000811
+memocap --json read 1 --placement universal
+```
+
+This stale edit is expected to exit nonzero without changing the record:
+
+<!-- example:v011-stale-revision -->
+
+```sh
+: "${MEMOCAP_DB:?Set an isolated database path first}"
+memocap --json revise 1 --placement universal --expected-revision 1 --action edit --operation-id 00000000-0000-4000-8000-000000000812 <<'MEMOCAP_JSON'
+{"reason":"stale example","body":"This must not replace the current revision."}
+MEMOCAP_JSON
+```
+
+Read back the current record and both revisions:
+
+<!-- example:v011-read-history -->
+
+```sh
+: "${MEMOCAP_DB:?Set an isolated database path first}"
+memocap --json read 1 --placement universal
+memocap --json history 1 --placement universal
+```
+
 ## Receipts, inventory, and activity
 
 Native recall defaults to `--match all`; `any` matches at least one normalized
@@ -181,13 +235,13 @@ placement inventory, then
 `status --read-only --json` checks core and activity compatibility without
 logical writes: it does not write data or schema, initialize or migrate the main
 database, prune history, or record activity. Ordinary memory commands such as
-`memocap list` use a read-write open and can initialize a missing database or
-upgrade an exact schema `2.2` to `2.3`. `activity list/show` use read-only access and do
-not prepare the database. SQLite `READ_ONLY` connections may still coordinate
-WAL/SHM sidecars; ordinary WAL inspection needs no owner snapshot.
-`activity prepare` explicitly prepares the local main database, creating schema
-`2.3` or upgrading the exact supported `2.2` schema. Preparation can prune
-retained activity. See the
+`memocap list` use a read-write open and can initialize a missing database,
+but never upgrade an existing one. `activity list/show` use read-only access
+and do not prepare the database. SQLite `READ_ONLY` connections may still
+coordinate WAL/SHM sidecars; ordinary WAL inspection needs no owner snapshot.
+`activity prepare --json` explicitly prepares the local main database, creating
+schema `2.4` or upgrading the exact supported `2.3` schema. Preparation can prune
+retained activity separately from the migration. See the
 [schema versioning contract](docs/SCHEMA-VERSIONING.md) for the full boundary.
 
 Activity and repository hints are retained operational metadata in the main
@@ -238,7 +292,7 @@ ambiguous or unsupported remote uses the Git common directory. Outside Git,
 memocap uses the canonical non-Git directory path. The printed repository ID
 is opaque and is not a user-selected ACL or tenant name.
 
-Schema `2.3` retains optional identity descriptions and location observations
+Schema `2.4` retains optional identity descriptions and location observations
 separately from the ID. Returned `repository_context` is keyed by full repository
 ID; an unknown description is `identity: null` and missing locations are `[]`.
 Names and remotes can repeat without merging identities. Observations never
@@ -272,7 +326,8 @@ Topic labels can affect these inventory annotations; recall does not use those
 annotations to suppress candidates.
 
 `--topic` labels a record within its placement. Updating an existing record
-requires its explicit `--id`; a topic alone does not replace its content. A shared
+requires `revise` with its exact placement and expected revision; a topic alone
+does not replace its content. A shared
 topic across placements does not copy or delete records or suppress them in recall.
 
 ## Copy, move, and provenance
@@ -318,14 +373,13 @@ terms.
 ## Schema and data loss
 
 Read [SCHEMA-VERSIONING.md](docs/SCHEMA-VERSIONING.md) before opening an older
-database. New databases use schema `2.3`; only the exact supported schema `2.2`
-can upgrade to `2.3`, rebuilding only the activity table and its required index
-without changing memory IDs or placements. Schemas `2.1`, `2.0`, `1.0`,
-pre-versioned, unknown, future, and malformed databases are refused, never reset.
-Before upgrading `2.2`, make a backup with SQLite's backup API or another
-WAL-aware method. A software version change is not backup restoration; never
-restore an older backup over newer data. Package version, schema `2.3`, and
-receipt format `1` are independent identities.
+database. New databases use schema `2.4`. Only the exact supported `2.3` schema
+can upgrade via `activity prepare`; older, unknown, future or malformed databases
+are refused, never reset. First make a WAL-aware backup. Preparation may prune
+expired activity separately after migration. Stop suggestions before recovery
+and preserve post-upgrade data separately from the original backup. v0.10.1 is
+not expected to open `2.4`; never replace a newer database with an older backup to
+downgrade. Package version, schema `2.4`, and receipt format `1` are independent.
 
 ## Comparison
 

@@ -29,24 +29,15 @@ impl WebProcess {
     fn start_in(db: Option<&Path>, cwd: Option<&Path>) -> Self {
         let home = tempfile::tempdir().expect("isolated HOME");
         let tmp = tempfile::tempdir().expect("isolated TMPDIR");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_memocap"));
+        let missing = tmp.path().join("missing.db");
+        let db = db.unwrap_or(&missing);
+        let mut command = isolated_command(home.path(), db);
         command
             .arg("web")
             .current_dir(cwd.unwrap_or(tmp.path()))
-            .env("HOME", home.path())
-            .env_remove("MEMOCAP_HOME")
-            .env_remove("MEMOCAP_DATA_DIR")
             .env("TMPDIR", tmp.path())
-            .env_remove("MEMOCAP_ADDR")
-            .env_remove("MEMOCAP_URL")
-            .env_remove("MEMOCAP_ADDRESS")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(db) = db {
-            command.env("MEMOCAP_DB", db);
-        } else {
-            command.env_remove("MEMOCAP_DB");
-        }
         let mut child = command.spawn().expect("start web");
         let stdout = child.stdout.take().expect("stdout");
         let mut line = String::new();
@@ -126,6 +117,34 @@ impl WebProcess {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn isolated_command(home: &Path, db: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_memocap"));
+    cmd.env_clear().current_dir(home).env("MEMOCAP_DB", db);
+    for key in [
+        "HOME",
+        "MEMOCAP_HOME",
+        "MEMOCAP_DATA_DIR",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        cmd.env(key, home);
+    }
+    cmd
+}
+
+fn fixture_command(root: &Path, db: &Path) -> Command {
+    let parent = db.parent().unwrap().canonicalize().unwrap();
+    assert!(parent.starts_with(root.canonicalize().unwrap()));
+    assert!(!db
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_symlink()));
+    isolated_command(root, db)
 }
 
 impl Drop for WebProcess {
@@ -224,16 +243,13 @@ fn activity_routes_distinguish_database_readiness() {
                 )
                 .unwrap();
             }
-            "upgrade" => rusqlite::Connection::open(&db)
-                .unwrap()
-                .execute_batch(include_str!("fixtures/schema-2.2.sql"))
-                .unwrap(),
+            "upgrade" => fs::write(&db, include_bytes!("fixtures/v011/empty.sqlite")).unwrap(),
             "corrupt-file" => fs::write(&db, b"not a sqlite database").unwrap(),
             _ => {
                 let connection = memocap::store::open(&db).unwrap();
                 match name {
                     "future" => connection
-                        .execute_batch("UPDATE schema_metadata SET minor=4")
+                        .execute_batch("UPDATE schema_metadata SET minor=5")
                         .unwrap(),
                     "invalid-structure" => connection
                         .execute_batch("DROP INDEX activity_retention")
@@ -430,6 +446,7 @@ fn static_asset_boundary_allows_only_the_frozen_whitelist() {
         "activity.js",
         "analytics.js",
         "components.js",
+        "inbox.js",
         "styles.css",
     ] {
         let response = process.request(&format!(
@@ -509,14 +526,8 @@ fn web_pins_the_database_parent_before_a_symlink_retarget() {
     fs::create_dir(&first).expect("first directory");
     fs::create_dir(&second).expect("second directory");
     let seed = |path: &Path, content: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+        let output = fixture_command(directory.path(), path)
             .args(["remember", content, "--universal", "--json"])
-            .env("MEMOCAP_DB", path)
-            .env("HOME", directory.path())
-            .env("TMPDIR", directory.path())
-            .env_remove("MEMOCAP_ADDR")
-            .env_remove("MEMOCAP_URL")
-            .env_remove("MEMOCAP_ADDRESS")
             .output()
             .expect("seed database");
         assert!(output.status.success(), "{output:?}");
@@ -573,14 +584,8 @@ fn web_rejects_existing_parent_replaced_by_a_symlink() {
     fs::create_dir(&first).expect("first directory");
     fs::create_dir(&second).expect("second directory");
     let seed = |path: &Path, content: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+        let output = fixture_command(directory.path(), path)
             .args(["remember", content, "--universal", "--json"])
-            .env("MEMOCAP_DB", path)
-            .env("HOME", directory.path())
-            .env("TMPDIR", directory.path())
-            .env_remove("MEMOCAP_ADDR")
-            .env_remove("MEMOCAP_URL")
-            .env_remove("MEMOCAP_ADDRESS")
             .output()
             .expect("seed database");
         assert!(output.status.success(), "{output:?}");
@@ -648,14 +653,8 @@ fn web_rejects_missing_parent_created_as_a_symlink_after_startup() {
     let second = directory.path().join("second");
     fs::create_dir(&second).expect("second directory");
     let seed = |path: &Path, content: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+        let output = fixture_command(directory.path(), path)
             .args(["remember", content, "--universal", "--json"])
-            .env("MEMOCAP_DB", path)
-            .env("HOME", directory.path())
-            .env("TMPDIR", directory.path())
-            .env_remove("MEMOCAP_ADDR")
-            .env_remove("MEMOCAP_URL")
-            .env_remove("MEMOCAP_ADDRESS")
             .output()
             .expect("seed database");
         assert!(output.status.success(), "{output:?}");
@@ -714,14 +713,8 @@ fn initialized_database_exposes_read_pages_and_confirmed_activity_cleanup() {
     let directory = tempfile::tempdir().expect("fixture directory");
     let database = directory.path().join("fixture.db");
     for content in ["first workbench memory", "second workbench memory"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+        let output = fixture_command(directory.path(), &database)
             .args(["remember", content, "--universal", "--json"])
-            .env("MEMOCAP_DB", &database)
-            .env("HOME", directory.path())
-            .env("TMPDIR", directory.path())
-            .env_remove("MEMOCAP_ADDR")
-            .env_remove("MEMOCAP_URL")
-            .env_remove("MEMOCAP_ADDRESS")
             .output()
             .expect("seed memory");
         assert!(output.status.success(), "{output:?}");
@@ -1043,11 +1036,7 @@ fn request_validation_rejects_unsafe_forms_and_unknown_routes() {
 fn upgrade_database_is_reported_as_ready_http_with_distinct_state() {
     let directory = tempfile::tempdir().expect("fixture directory");
     let database = directory.path().join("upgrade.db");
-    let connection = rusqlite::Connection::open(&database).expect("upgrade fixture");
-    connection
-        .execute_batch(include_str!("fixtures/schema-2.2.sql"))
-        .expect("schema 2.2 fixture");
-    drop(connection);
+    fs::write(&database, include_bytes!("fixtures/v011/empty.sqlite")).expect("schema 2.3 fixture");
     let process = WebProcess::start_with_db(Some(&database));
     let status = process.get("/api/status");
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");
@@ -1078,14 +1067,8 @@ fn corrupt_database_is_unavailable_without_exposing_internal_error_text() {
 fn permission_denied_database_is_unavailable_without_exposing_path() {
     let directory = tempfile::tempdir().expect("fixture directory");
     let database = directory.path().join("permission.db");
-    let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+    let output = fixture_command(directory.path(), &database)
         .args(["remember", "permission fixture", "--universal", "--json"])
-        .env("MEMOCAP_DB", &database)
-        .env("HOME", directory.path())
-        .env("TMPDIR", directory.path())
-        .env_remove("MEMOCAP_ADDR")
-        .env_remove("MEMOCAP_URL")
-        .env_remove("MEMOCAP_ADDRESS")
         .output()
         .expect("seed permission fixture");
     assert!(output.status.success(), "{output:?}");
@@ -1116,11 +1099,9 @@ fn process_exit_closes_the_loopback_listener() {
 #[test]
 fn legacy_remote_configuration_stops_before_url_output() {
     let home = tempfile::tempdir().expect("isolated HOME");
-    let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+    let output = fixture_command(home.path(), &home.path().join("missing.db"))
         .arg("web")
-        .env("HOME", home.path())
         .env("MEMOCAP_ADDR", "http://secret.invalid/legacy")
-        .env_remove("MEMOCAP_DB")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -1141,14 +1122,8 @@ fn activity_metric_drilldown_enforces_roles_snapshot_and_pagination() {
         &["recall", "qaquartz", "--json"][..],
         &["recall", "qazilch", "--json"][..],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_memocap"))
+        let output = fixture_command(directory.path(), &database)
             .args(args)
-            .env("MEMOCAP_DB", &database)
-            .env("HOME", directory.path())
-            .env("TMPDIR", directory.path())
-            .env_remove("MEMOCAP_ADDR")
-            .env_remove("MEMOCAP_URL")
-            .env_remove("MEMOCAP_ADDRESS")
             .output()
             .expect("seed activity fixture");
         assert!(output.status.success(), "{output:?}");

@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
     rc::Rc,
 };
 use tempfile::TempDir;
@@ -100,12 +100,27 @@ impl Fixture {
     }
 
     pub fn command(&self, cwd: &Path) -> Command {
+        assert_eq!(self.database.parent(), Some(self.home.path()));
+        assert!(!self.database.is_symlink());
         let mut command = isolated(env!("CARGO_BIN_EXE_memocap"), self.home.path());
         command
             .current_dir(cwd)
             .env("MEMOCAP_DB", &self.database)
             .env("MEMOCAP_HOME", self.home.path());
         command
+    }
+
+    pub fn input(&self, cwd: &Path, args: &[&str], input: &Value) -> Output {
+        let mut child = self
+            .command(cwd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), input).unwrap();
+        child.wait_with_output().unwrap()
     }
 
     pub fn json(&self, cwd: &Path, args: &[&str], success: bool) -> Value {
@@ -225,6 +240,12 @@ fn isolated(program: &str, home: &Path) -> Command {
     command
         .env_clear()
         .env("HOME", home)
+        .env("MEMOCAP_DATA_DIR", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_RUNTIME_DIR", home.join("runtime"))
         .env("GIT_CONFIG_NOSYSTEM", "1");
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);

@@ -118,11 +118,23 @@ fn first_identity_is_immutable_while_missing_remote_is_filled() {
     let path = directory.path().join("core.db");
     let first = execute(&path, &request(remember(None), descriptor("first", None)));
     // When
-    let second = execute(
-        &path,
-        &request(remember(None), descriptor("renamed", Some("host/renamed"))),
+    let mut input = request(remember(None), descriptor("renamed", Some("host/renamed")));
+    let replay = execute(&path, &input);
+    assert_eq!(replay["returned_ids"], first["returned_ids"]);
+    assert_eq!(
+        replay["repository_context"][REPO]["identity"],
+        first["repository_context"][REPO]["identity"]
     );
+    assert_eq!(
+        replay["repository_context"][REPO]["identity"]["normalized_remote"],
+        Value::Null
+    );
+    input["operation_id"] = json!("00000000-0000-0000-0000-000000000712");
+    input["command"]["content"] = json!("another durable identity memory");
+    let second = execute(&path, &input);
     // Then
+    assert_eq!(second["status"], "inserted");
+    assert_ne!(second["returned_ids"], first["returned_ids"]);
     let identity = &second["repository_context"][REPO]["identity"];
     assert_eq!(identity["display_name"], "first");
     assert_eq!(identity["normalized_remote"], "host/renamed");

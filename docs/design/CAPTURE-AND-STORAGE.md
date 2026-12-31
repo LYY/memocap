@@ -34,11 +34,16 @@
   "body": "CreditPending 在测试环境使用模拟结算，生产环境不适用。",
   "environment": "test",
   "evidence": [{"kind": "test", "ref": "fixture/settlement-check", "result": "passed"}],
+  "trigger": "verified_fix",
+  "origin": "explicit_user_request",
+  "applicability": "仅适用于模拟结算",
+  "verified_at": "2026-12-28T00:00:00Z",
+  "version": "0.11",
   "target": null
 }
 ```
 
-`target` 为空表示建议新增。更新时包含同一归属的 `id` 和 `expected_hash`。后台首次只产出一条候选，超时或取消后丢弃未提交的结果。写入已开始时先查回执。查不到结果需显示未知，禁止根据时间接近的其他请求推断成功。
+`target` 为空表示建议新增。更新时包含同一归属的 `id`、`expected_revision` 和 `expected_hash`。正文和证据由 stdin 提交，不放在命令参数中。后台首次只产出一条候选，超时或取消后丢弃未提交的结果。
 
 ## 逻辑数据和不变量
 
@@ -52,7 +57,11 @@
 | 关联 | 记忆 ID、关联类型、目标 ID | 同一关联去重。仓库、领域与任务关联只参与发现。跨范围展示前再次检查权限 |
 | 任务进度 | 任务或事件 ID、别名、参与仓库、环境、部署标识、待验证项和下一步 | 同一任务允许多个环境。按任务和环境选择当前进度，归档后默认隐藏 |
 
-候选以 `pending` 开始。稍后处理保持原状态。接受、修改接受、拒绝分别进入 `accepted`、`edited`、`rejected`。审核请求带预览版本和幂等键。事务内依次校验终态、预览版本、当前权限和目标正文摘要，然后提交正式记忆、索引变更、修订和审核结果。冲突回滚并展示新旧差异。重复请求返回原结果，冲突决定拒绝。读回和活动记录在提交后执行。活动写失败只发警告。
+`capture list --state pending --json` 列出待审核项，`capture show ID --json` 提供接受与拒绝凭据。`capture review ID --json` 从 stdin 读取事先生成的 `operation_id`、`decision`、`preview_version`、`preview_token` 和可选 `reason`。修改接受须先向 `capture preview ID --json` 提交完整拟改 `body`，再用其返回的版本和凭据提交同一正文。目标变化后必须重新预览，不能直接确认原凭据。
+
+候选以 `pending` 开始。稍后处理保持原状态。接受、修改接受、拒绝分别进入 `accepted`、`edited`、`rejected`。事务内依次校验权限、已提交结果、终态、预览版本和目标，然后提交正式记忆、索引变更、修订和审核结果；拒绝只提交审核结果。冲突回滚并展示最新差异。重复请求返回原结果，冲突决定拒绝。读回和活动记录在提交后执行，活动写失败只发警告。丢失响应时用 `operation result OPERATION_ID --json` 查验，查不到结果须显示未知，不通过其他活动推断成功。
+
+`capture stats --from UTC --to UTC --json` 按候选创建时间统计半开区间 `[from,to)`。三种审核状态以已审核候选为分母，审核覆盖以存量候选为分母，待处理单列。零分母或缺少触发分母时显示未知；永久清除造成的缺口单列，不从活动记录回填。
 
 | 操作 | 状态变化 | 默认检索 |
 |---|---|---|

@@ -7,6 +7,7 @@ use support::Fixture;
 fn refine_commits_preserves_metadata_and_produces_trusted_activity() {
     let fixture = Fixture::new();
     fixture.connection.execute_batch("UPDATE memories SET kind='decision',tags='retained',topic_key='topic',organized_at='previous' WHERE id=1;
+        UPDATE memory_revisions SET kind='decision',tags='retained',topic_key='topic' WHERE memory_id=1;
         INSERT INTO memory_provenance VALUES(1,9,'universal',NULL,NULL,'copy','fixture-provenance','created',NULL);
         ALTER TABLE memories ADD COLUMN extra TEXT DEFAULT 'extension';").unwrap();
     let expected = fixture.snapshot(1);
@@ -21,9 +22,10 @@ fn refine_commits_preserves_metadata_and_produces_trusted_activity() {
     assert_eq!(receipt["operation"], "organize_maintain");
     assert_eq!(receipt["outcome"], "committed");
     assert_eq!(receipt["activity_status"], "recorded");
+    let expected_database = std::path::absolute(&fixture.database).unwrap();
     assert_eq!(
         receipt["organization"]["database"],
-        fixture.database.to_str().unwrap()
+        expected_database.to_str().unwrap()
     );
     let actual = fixture.snapshot(1);
     assert_eq!(actual, receipt["organization"]["records"][0]);
@@ -63,7 +65,7 @@ fn refine_commits_preserves_metadata_and_produces_trusted_activity() {
 }
 
 #[test]
-fn merge_commits_survivor_and_source_deletions_in_one_producer() {
+fn merge_commits_survivor_and_supersedes_sources_in_one_producer() {
     let fixture = Fixture::new();
     fixture.connection.execute_batch("INSERT INTO memory_provenance VALUES(1,9,'universal',NULL,NULL,'copy','survivor-origin','created',NULL);
         INSERT INTO memory_provenance VALUES(2,8,'universal',NULL,NULL,'copy','source-origin','created',NULL);").unwrap();
@@ -77,12 +79,18 @@ fn merge_commits_survivor_and_source_deletions_in_one_producer() {
     assert_eq!(actual, receipt["organization"]["records"][0]);
     assert_eq!(actual["content"], "merged conditions retained");
     assert_eq!(actual["provenance"], survivor["provenance"]);
-    assert_eq!(
-        receipt["organization"]["deleted"],
-        json!([{"id":2,"placement":"universal"},{"id":3,"placement":"universal"}])
-    );
-    assert!(fixture.snapshot(2).is_null());
-    assert!(fixture.snapshot(3).is_null());
+    assert_eq!(receipt["organization"]["deleted"], json!([]));
+    for id in [2, 3] {
+        assert_eq!(fixture.snapshot(id)["revision"], 2);
+        let version = memocap::revision::current(
+            &fixture.connection,
+            id,
+            &memocap::scope::PlacementId::Universal,
+        )
+        .unwrap();
+        assert_eq!(version.state, "superseded");
+        assert_eq!(version.replacement, Some(1));
+    }
     let shown = fixture.history(&receipt);
     assert_eq!(
         shown[0]["detail"]["metadata"],
@@ -104,7 +112,7 @@ fn merge_commits_survivor_and_source_deletions_in_one_producer() {
 }
 
 #[test]
-fn delete_commits_exact_target_and_records_deleted_id() {
+fn delete_requires_confirmation_and_cannot_mutate_or_record_activity() {
     let fixture = Fixture::new();
     let expected = fixture.snapshot(1);
     let dependency = fixture.snapshot(2);
@@ -114,17 +122,9 @@ fn delete_commits_exact_target_and_records_deleted_id() {
         vec![dependency.clone()],
     );
 
-    assert_eq!(receipt["outcome"], "committed");
-    assert_eq!(receipt["organization"]["records"], json!([]));
-    assert_eq!(
-        receipt["organization"]["deleted"],
-        json!([{"id":1,"placement":"universal"}])
-    );
-    assert!(fixture.snapshot(1).is_null());
+    assert_eq!(receipt["outcome"], "rolled_back");
+    assert_eq!(receipt["error"]["code"], "confirmation_required");
+    assert_eq!(fixture.snapshot(1), expected);
     assert_eq!(fixture.snapshot(2), dependency);
-    let shown = fixture.history(&receipt);
-    assert_eq!(
-        shown[0]["detail"]["metadata"],
-        json!({"action":"maintain_delete","status":"deleted","memory_ids":[1],"placements":["universal"]})
-    );
+    assert_eq!(fixture.history(&receipt), json!([]));
 }

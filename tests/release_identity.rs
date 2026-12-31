@@ -3,6 +3,7 @@ use std::process::Command;
 #[test]
 fn cargo_package_has_native_cli_identity() {
     assert_eq!(env!("CARGO_PKG_NAME"), "memocap");
+    assert_eq!(env!("CARGO_PKG_VERSION"), "0.11.0");
     assert_eq!(
         env!("CARGO_PKG_DESCRIPTION"),
         "Local-first SQLite memory CLI"

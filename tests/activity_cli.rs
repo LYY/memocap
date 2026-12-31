@@ -61,14 +61,65 @@ fn replay_and_missing_delete_do_not_duplicate_completed_write_activity() {
         "00000000-0000-0000-0000-000000000411",
         "--json",
     ];
+    let copied = f.json(&copy, true);
     f.json(&copy, true);
-    f.json(&copy, true);
-    let missing = f.json(&["forget", "999", "--json"], true);
-    assert_eq!(missing["status"], "empty");
+    let before = f.json(&["activity", "list", "--writes", "--json"], true);
+    let missing = f.json(
+        &[
+            "forget",
+            "999",
+            "--placement",
+            source,
+            "--preview",
+            "--json",
+        ],
+        false,
+    );
+    assert!(missing["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("memory not found"));
+    f.json(&["forget", "1", "--json"], false);
     let activity = f.json(&["activity", "list", "--writes", "--json"], true);
     assert_eq!(activity["events"].as_array().unwrap().len(), 2);
-    f.json(&["forget", "1", "--json"], true);
+    assert_eq!(activity["events"], before["events"]);
+
+    let id = copied["returned_ids"][0].as_i64().unwrap().to_string();
+    let preview = f.json(
+        &[
+            "forget",
+            &id,
+            "--placement",
+            "universal",
+            "--preview",
+            "--json",
+        ],
+        true,
+    );
+    let confirm = [
+        "forget",
+        &id,
+        "--placement",
+        "universal",
+        "--confirm",
+        preview["forget_preview"]["digest"].as_str().unwrap(),
+        "--expected-revision",
+        "1",
+        "--operation-id",
+        "00000000-0000-0000-0000-000000000412",
+        "--json",
+    ];
+    for _ in 0..2 {
+        let deleted = f.json(&confirm, true);
+        assert_eq!(deleted["status"], "deleted");
+        assert_eq!(deleted["outcome"], "committed");
+    }
     let activity = f.json(&["activity", "list", "--writes", "--json"], true);
+    assert_eq!(activity["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        activity["events"][0]["operation_id"],
+        remembered["operation_id"]
+    );
     assert_eq!(
         activity["events"][0]["detail"]["metadata"]["memory_ids"],
         serde_json::json!([1])
