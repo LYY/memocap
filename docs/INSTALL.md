@@ -30,7 +30,8 @@ Windows is not a supported target.
 Choose the asset for your platform, download it with its checksum manifest,
 verify it, install it on `PATH`, and check the version:
 
-The example uses the v0.10.1 release. For another release, select its
+The example uses the published v0.10.1 release while v0.11.0 is a candidate.
+To install a different published release, select its
 published version and actual asset name together from the
 [GitHub Releases page](https://github.com/LYY/memocap/releases).
 
@@ -53,7 +54,7 @@ If an older shim or package-manager launcher named `memocap` exists earlier on
 `PATH`, remove or rename it manually so `command -v memocap` and
 `memocap --version` resolve to the native binary.
 
-## Local Workbench (v0.10)
+## Local Workbench (v0.11)
 
 Run `memocap web` from the same environment that selects your desired local
 database (see [data locations](#data-locations)). Open the URL printed by the
@@ -69,7 +70,10 @@ reported rather than silently repaired. For activity cleanup, review the exact
 time range and preview before confirming permanent deletion of those activity
 rows; the memory data, operation ledger and backups are not cleanup targets.
 Historical fields and diagnostic signals that were not observed remain unknown.
-The Workbench has no memory editor.
+The v0.11 Workbench also provides Inbox review, lifecycle filters, revision
+history, and review statistics. A conflict keeps the local proposal visible
+until the current revision is read and a new preview is made. It never treats
+an unknown result as a successful save.
 
 The service listens only on IPv4 loopback (`127.0.0.1`). It has no user login
 or per-user authorization boundary: trust local users and processes with access
@@ -77,13 +81,14 @@ to this machine. Browser request protections are not a substitute for that
 trust. Do not expose the service through reverse proxies, port forwarding or
 tunnels, and stop it when no longer needed.
 
-## Optional agent Skill (v0.10)
+## Optional agent Skill (v0.11)
 
 The binary works without any Skill. If your agent host supports manually
 installed Skills, use the source file matching the binary's release tag:
 
 1. Run `memocap --version` and identify its exact published tag (for example,
-   `v0.10.1`).
+   `v0.10.1` for the installation example above). Do not use a candidate
+   Skill with a different released binary.
 2. Open the [repository tags](https://github.com/LYY/memocap/tags), select
    that tag, and retrieve `skills/memocap/SKILL.md` from it, not from the
    moving default branch. Review the file before installing it.
@@ -96,9 +101,11 @@ installed Skills, use the source file matching the binary's release tag:
    the executable, memory database, backups or other host configuration.
 
 The Skill guides explicit saves and updates with independent readback, plus
-alias-based recall and exact placement reads. It does not provide background
-capture or automatic host configuration. When updating the binary, use the
-matching tagged Skill again if you continue to use it.
+alias-based recall and exact placement reads. The v0.11 Skill can suggest a
+verified lesson for review, not save it in the background. To stop suggestions,
+tell the host to stop or remove the optional Skill copy; neither action deletes
+records or already-submitted proposals. It does not configure the host. When
+updating the binary, use the matching tagged Skill again if you keep using it.
 
 ## Data locations
 
@@ -128,7 +135,8 @@ for the exact compatibility contract.
 
 An existing database at schema `2.3` is reported as `upgrade_needed` without
 change until explicitly prepared by a local administrator. Verify the new
-binary and prepare when needed:
+binary and inspect the explicitly selected database. Run `activity prepare`
+only after confirming the target and its WAL-aware backup:
 
 ```sh
 memocap --version
@@ -148,9 +156,12 @@ possible. If activity fails after a core memory write succeeds, report core
 success plus its activity warning; never repeat the memory write to fill history.
 Old `.activity.sqlite` files remain untouched and are not imported.
 
-Software rollback does not restore database state. Restore is a separate
-destructive operation requiring an explicit backup and target choice; never
-overwrite newer data with an older backup automatically.
+The v0.10.1 binary is not expected to open schema `2.4`. To recover, first
+stop suggestions and writes. Preserve a separate WAL-aware snapshot of the
+current database, including all post-upgrade data, and keep the original `2.3`
+backup untouched. Inspect a copy of the `2.3` backup under a separate explicit
+database path with v0.10.1 if needed. A binary rollback neither converts the
+database nor restores it; never overwrite newer data with the original backup.
 
 ## Retiring old host and npm installation artifacts
 
@@ -181,8 +192,8 @@ memocap status --read-only --json
 
 The `--version` output must match the downloaded release tag without the `v`
 prefix. Readiness values reported by `status --read-only --json` distinguish an
-initialized schema `2.3` database with ready activity from a missing database
-(`not_initialized`), exact schema `2.2` (`upgrade_needed`), or unavailable
+initialized schema `2.4` database with ready activity from a missing database
+(`not_initialized`), exact schema `2.3` (`upgrade_needed`), or unavailable
 activity (`activity_not_initialized` / `activity_degraded`). SQLite read-only
 connections may coordinate WAL/SHM sidecars; normal WAL inspection needs no
 owner snapshot.

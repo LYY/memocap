@@ -4,6 +4,15 @@ use std::collections::BTreeSet;
 const GAP: &str = "candidate_purge:";
 
 pub(super) fn read(path: &Path, repository: &RepositoryId, from: &str, to: &str) -> Result<Stats> {
+    read_snapshot(snapshot(path)?.as_ref(), Some(repository), from, to)
+}
+
+pub(crate) fn read_snapshot(
+    connection: Option<&Connection>,
+    repository: Option<&RepositoryId>,
+    from: &str,
+    to: &str,
+) -> Result<Stats> {
     let from = admission::time(from)?;
     let to = admission::time(to)?;
     ensure!(from < to, "capture statistics require from < to");
@@ -30,9 +39,9 @@ pub(super) fn read(path: &Path, repository: &RepositoryId, from: &str, to: &str)
         policies: Vec::new(),
         candidates: Vec::new(),
     };
-    if let Some(connection) = snapshot(path)? {
+    if let Some(connection) = connection {
         let mut policies = BTreeSet::new();
-        for candidate in listings(&connection, repository, None)? {
+        for candidate in listings(connection, repository, None)? {
             if !in_window(&candidate.created_at)? {
                 continue;
             }
@@ -62,14 +71,14 @@ pub(super) fn read(path: &Path, repository: &RepositoryId, from: &str, to: &str)
         let gaps = statement.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
-        let sources = store::visible_sources(&connection, repository)?;
         for gap in gaps {
             let (action, created) = gap?;
-            if sources.iter().any(|source| {
-                action
-                    .strip_prefix(GAP)
-                    .is_some_and(|placement| placement == source.placement().to_string())
-            }) && (created.is_empty() || in_window(&created)?)
+            let placement = action
+                .strip_prefix(GAP)
+                .context("invalid capture gap")?
+                .parse()?;
+            if in_scope(connection, repository, &placement)?
+                && (created.is_empty() || in_window(&created)?)
             {
                 output.deletion_gaps += 1;
             }

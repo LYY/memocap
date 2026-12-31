@@ -41,6 +41,7 @@ impl Fixture {
             .args(arguments)
             .current_dir(&self.repository)
             .env("MEMOCAP_DATA_DIR", &self.data_dir)
+            .env("MEMOCAP_DB", self.data_dir.join("memocap.db"))
             .env("MEMOCAP_HOME", &self.home)
             .env_remove("MEMOCAP_ADDR")
             .env_remove("MEMOCAP_TOKEN")
@@ -176,7 +177,7 @@ fn library_recall_preserves_origins_while_list_and_status_explain_the_visible_st
     assert!(list.contains("visibility: shadowed"));
     assert!(list.contains("shadowed_by: source 0"));
     assert!(list.contains("shadowed_by: source 1"));
-    assert!(status.contains("schema_version: 2.3"));
+    assert!(status.contains("schema_version: 2.4"));
     assert!(status.contains("addressable_total: 7"));
     assert!(status.contains("effective_total: 4"));
     assert_eq!(
@@ -221,9 +222,53 @@ fn deleting_a_topic_origin_removes_only_that_candidate_from_library_recall() {
     let before = output_text(fixture.run(&["recall", "release", "--limit", "20"]));
     success(&repository);
     success(&domain);
-    success(&fixture.run(&["forget", &saved_id(&repository)]));
+    assert!(!fixture
+        .run(&["forget", &saved_id(&repository)])
+        .status
+        .success());
+    let scope: serde_json::Value =
+        serde_json::from_str(&output_text(fixture.run(&["scope", "show", "--json"]))).unwrap();
+    let repository_placement = scope["targets"][0]["repository_id"].as_str().unwrap();
+    let forget = |id: &str, placement: &str, operation_id: &str| {
+        let preview: serde_json::Value = serde_json::from_str(&output_text(fixture.run(&[
+            "forget",
+            id,
+            "--placement",
+            placement,
+            "--preview",
+            "--json",
+        ])))
+        .unwrap();
+        let impact = &preview["forget_preview"];
+        let revision = impact["revision"].as_i64().unwrap().to_string();
+        let result: serde_json::Value = serde_json::from_str(&output_text(fixture.run(&[
+            "forget",
+            id,
+            "--placement",
+            placement,
+            "--confirm",
+            impact["digest"].as_str().unwrap(),
+            "--expected-revision",
+            &revision,
+            "--operation-id",
+            operation_id,
+            "--json",
+        ])))
+        .unwrap();
+        assert_eq!(result["status"], "deleted");
+        assert_eq!(result["outcome"], "committed");
+    };
+    forget(
+        &saved_id(&repository),
+        repository_placement,
+        "00000000-0000-0000-0000-000000000901",
+    );
     let after_repository_delete = output_text(fixture.run(&["recall", "release", "--limit", "20"]));
-    success(&fixture.run(&["forget", &saved_id(&domain), "--domain", "engineering/rust"]));
+    forget(
+        &saved_id(&domain),
+        "domain:engineering/rust",
+        "00000000-0000-0000-0000-000000000902",
+    );
     let after_domain_delete = output_text(fixture.run(&["recall", "release", "--limit", "20"]));
 
     // Then

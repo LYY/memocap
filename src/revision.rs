@@ -6,6 +6,27 @@ use serde::{Deserialize, Serialize};
 use crate::scope::PlacementId;
 pub mod forget;
 
+#[derive(Debug)]
+pub(crate) enum ChangeError {
+    Missing(&'static str),
+    Conflict(String),
+}
+
+impl std::fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(message) => f.write_str(message),
+            Self::Conflict(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ChangeError {}
+
+fn conflict(message: impl Into<String>) -> ChangeError {
+    ChangeError::Conflict(message.into())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionReceipt {
     pub memory_id: i64,
@@ -225,18 +246,7 @@ pub(crate) fn revise_observed(
     request: &RevisionRequest,
 ) -> Result<(RevisionReceipt, bool)> {
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    let result = (|| {
-        if let Some(repository) = repository {
-            crate::operation::validate_placement(&transaction, repository, &request.placement)?;
-        }
-        validate_request(request)?;
-        require_placement(&transaction, request.memory_id, &request.placement)?;
-        reject_legacy_operation_id(&transaction, &request.operation_id)?;
-        if let Some(receipt) = existing_result(&transaction, request)? {
-            return Ok((receipt, true));
-        }
-        revise_in_transaction(&transaction, request).map(|receipt| (receipt, false))
-    })();
+    let result = apply_revision(&transaction, repository, request);
     match result {
         Ok(receipt) => {
             transaction.commit()?;
@@ -249,6 +259,23 @@ pub(crate) fn revise_observed(
     }
 }
 
+pub(crate) fn apply_revision(
+    transaction: &Transaction<'_>,
+    repository: Option<&crate::scope::RepositoryId>,
+    request: &RevisionRequest,
+) -> Result<(RevisionReceipt, bool)> {
+    if let Some(repository) = repository {
+        crate::operation::validate_placement(transaction, repository, &request.placement)?;
+    }
+    validate_request(request)?;
+    require_placement(transaction, request.memory_id, &request.placement)?;
+    reject_legacy_operation_id(transaction, &request.operation_id)?;
+    if let Some(receipt) = existing_result(transaction, request)? {
+        return Ok((receipt, true));
+    }
+    revise_in_transaction(transaction, request).map(|receipt| (receipt, false))
+}
+
 pub(crate) fn revise_in_transaction(
     transaction: &Transaction<'_>,
     request: &RevisionRequest,
@@ -256,46 +283,47 @@ pub(crate) fn revise_in_transaction(
     let current = current(transaction, request.memory_id, &request.placement)?;
     ensure!(
         current.revision == request.expected_revision,
-        "revision conflict: expected {}, found {}",
-        request.expected_revision,
-        current.revision
+        conflict(format!(
+            "revision conflict: expected {}, found {}",
+            request.expected_revision, current.revision
+        ))
     );
     if let Some(expected) = &request.expected_hash {
         ensure!(
             expected == &content_hash(&current.content),
-            "content hash conflict"
+            conflict("content hash conflict")
         );
     }
     ensure!(
         current.state != "superseded" || request.action == RevisionAction::Restore,
-        "superseded memory must be restored before any further change"
+        conflict("superseded memory must be restored before any further change")
     );
     ensure!(
         !is_merged(transaction, request.memory_id)?,
-        "merged memory cannot be revised"
+        conflict("merged memory cannot be revised")
     );
     let now = Utc::now().to_rfc3339();
     let mut version = current.clone();
     version.state = match request.action {
         RevisionAction::Edit => {
-            ensure!(current.state == "active", "only an active memory can be edited; verify or restore first");
+            ensure!(current.state == "active", conflict("only an active memory can be edited; verify or restore first"));
             version.content = request.content.clone().context("edit requires body")?;
             version.evidence = None;
             version.verified_at = None;
             "active"
         }
         RevisionAction::Verify => {
-            ensure!(current.state == "needs_review", "only a memory needing review can be verified");
+            ensure!(current.state == "needs_review", conflict("only a memory needing review can be verified"));
             match current.replacement {
                 Some(id) => {
-                    ensure!(request.target_memory_id == Some(id), "verify requires the current replacement ID and expected revision");
+                    ensure!(request.target_memory_id == Some(id), conflict("verify requires the current replacement ID and expected revision"));
                     let mut target = checked_target(transaction, request)?;
                     target.state = "archived".to_owned();
                     update_current(transaction, id, &target, &now)?;
                     append(transaction, id, &request.placement, &target, "replacement_retired", Some(&request.operation_id), &now)?;
                     ensure!(transaction.execute("DELETE FROM memory_links WHERE source_memory_id=?1 AND relation='supersedes_to' AND target_memory_id=?2", params![request.memory_id, id])? == 1, "replacement link missing");
                 }
-                None => ensure!(request.target_memory_id.is_none(), "memory has no current replacement"),
+                None => ensure!(request.target_memory_id.is_none(), conflict("memory has no current replacement")),
             }
             version.replacement = None;
             version.evidence.clone_from(&request.evidence);
@@ -305,7 +333,7 @@ pub(crate) fn revise_in_transaction(
         RevisionAction::MarkReview => "needs_review",
         RevisionAction::Restore => {
             version = version_at(transaction, request.memory_id, &request.placement, Some(request.restore_revision.context("restore requires a historical revision")?))?;
-            ensure!(version.revision < current.revision, "restore requires an earlier revision");
+            ensure!(version.revision < current.revision, conflict("restore requires an earlier revision"));
             version.revision = current.revision;
             version.replacement = current.replacement;
             version.evidence = None;
@@ -315,7 +343,7 @@ pub(crate) fn revise_in_transaction(
         RevisionAction::Invalidate => "invalid",
         RevisionAction::Archive => "archived",
         RevisionAction::Supersede => {
-            ensure!(current.state == "active" && current.replacement.is_none(), "only an active memory without a replacement can be superseded");
+            ensure!(current.state == "active" && current.replacement.is_none(), conflict("only an active memory without a replacement can be superseded"));
             checked_target(transaction, request)?;
             let target = request.target_memory_id.context("supersede requires target_id")?;
             link_replacement(transaction, request.memory_id, target, "supersedes_to")?;
@@ -407,14 +435,17 @@ fn existing_result(
     transaction: &Transaction<'_>,
     request: &RevisionRequest,
 ) -> Result<Option<RevisionReceipt>> {
-    let row = transaction.query_row("SELECT request_fingerprint,result_memory_id,result_revision FROM mutation_results WHERE operation_id=?1", [&request.operation_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))).optional()?;
+    let row = transaction.query_row("SELECT request_fingerprint,result_memory_id,result_revision FROM mutation_results WHERE operation_id=?1", [&request.operation_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, Option<i64>>(2)?))).optional()?;
     let Some((stored_fingerprint, memory_id, revision)) = row else {
         return Ok(None);
     };
     ensure!(
         stored_fingerprint == fingerprint(request)?,
-        "operation ID conflict: request fingerprint differs"
+        conflict("operation ID conflict: request fingerprint differs")
     );
+    let (memory_id, revision) = memory_id
+        .zip(revision)
+        .context("revision result is incomplete")?;
     let (content, state): (String, String) = transaction.query_row(
         "SELECT content,state FROM memory_revisions WHERE memory_id=?1 AND revision=?2",
         params![memory_id, revision],
@@ -429,7 +460,7 @@ fn existing_result(
     }))
 }
 
-fn validate_request(request: &RevisionRequest) -> Result<()> {
+pub(crate) fn validate_request(request: &RevisionRequest) -> Result<()> {
     ensure!(request.memory_id > 0, "memory ID must be positive");
     ensure!(
         request.expected_revision > 0,
@@ -441,7 +472,12 @@ fn validate_request(request: &RevisionRequest) -> Result<()> {
     );
     ensure!(!request.reason.trim().is_empty(), "reason is required");
     ensure!(
-        request.content.is_some() == (request.action == RevisionAction::Edit),
+        request
+            .content
+            .as_deref()
+            .is_some_and(|body| !body.trim().is_empty())
+            == (request.action == RevisionAction::Edit)
+            && (request.action == RevisionAction::Edit || request.content.is_none()),
         "body is required for edit and not accepted for other actions"
     );
     ensure!(
@@ -467,6 +503,14 @@ fn validate_request(request: &RevisionRequest) -> Result<()> {
             || verifying
             || request.action == RevisionAction::Supersede,
         "unexpected replacement target"
+    );
+    ensure!(
+        request.action != RevisionAction::Supersede || request.target_memory_id.is_some(),
+        "supersede requires target_id"
+    );
+    ensure!(
+        request.target_memory_id != Some(request.memory_id),
+        "a memory cannot replace itself"
     );
     for field in [
         Some(request.operation_id.as_str()),
@@ -580,6 +624,14 @@ pub(crate) fn authorized_result(
     repository: &crate::scope::RepositoryId,
     operation_id: &str,
 ) -> Result<Option<(String, Option<RevisionReceipt>)>> {
+    scoped_result(connection, Some(repository), operation_id)
+}
+
+pub(crate) fn scoped_result(
+    connection: &Connection,
+    repository: Option<&crate::scope::RepositoryId>,
+    operation_id: &str,
+) -> Result<Option<(String, Option<RevisionReceipt>)>> {
     let row = connection.query_row("SELECT result_memory_id,result_revision,action,result_code FROM mutation_results WHERE operation_id=?1", [operation_id], |row| Ok((row.get::<_, Option<i64>>(0)?,row.get::<_, Option<i64>>(1)?,row.get::<_, String>(2)?,row.get::<_, String>(3)?))).optional()?;
     let Some((id, revision, action, code)) = row else {
         return Ok(None);
@@ -591,9 +643,7 @@ pub(crate) fn authorized_result(
         let placement = memory.placement.parse()?;
         let (kind, repository_id, domain) = placement_parts(&placement);
         let matching: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM memory_revisions WHERE memory_id=?1 AND revision=?2 AND placement_kind=?3 AND repository_id IS ?4 AND domain_id IS ?5)",params![id,revision,kind,repository_id,domain],|row| row.get(0))?;
-        if !matching
-            || crate::operation::validate_placement(connection, repository, &placement).is_err()
-        {
+        if !matching || !crate::candidate::in_scope(connection, repository, &placement)? {
             return Ok(None);
         }
         return Ok(
@@ -605,7 +655,7 @@ pub(crate) fn authorized_result(
         .and_then(|value| value.split_once(':'))
     {
         let placement = placement.parse()?;
-        if crate::operation::validate_placement(connection, repository, &placement).is_ok() {
+        if crate::candidate::in_scope(connection, repository, &placement)? {
             return Ok(Some((code, None)));
         }
     }
@@ -624,7 +674,10 @@ pub(crate) fn require_placement(
 ) -> Result<()> {
     let (kind, repository, domain) = placement_parts(placement);
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND placement_kind=?2 AND repository_id IS ?3 AND domain_id IS ?4)", params![id, kind, repository, domain], |row| row.get(0))?;
-    ensure!(exists, "memory not found in requested placement");
+    ensure!(
+        exists,
+        ChangeError::Missing("memory not found in requested placement")
+    );
     Ok(())
 }
 
@@ -639,6 +692,7 @@ pub fn version_at(
     placement: &PlacementId,
     revision: Option<i64>,
 ) -> Result<Version> {
+    let (kind, repository, domain) = placement_parts(placement);
     let version = if let Some(revision) = revision {
         connection
             .query_row(
@@ -649,7 +703,6 @@ pub fn version_at(
             )
             .optional()?
     } else {
-        let (kind, repository, domain) = placement_parts(placement);
         connection
             .query_row(
                 "SELECT revision,content,summary,kind,tags,topic_key,origin,applicability,evidence,verified_at,state,replacement_memory_id
@@ -660,7 +713,7 @@ pub fn version_at(
             )
             .optional()?
     };
-    version.context("revision not found in requested placement")
+    version.ok_or_else(|| ChangeError::Missing("revision not found in requested placement").into())
 }
 
 fn version_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Version> {
@@ -705,6 +758,38 @@ pub(crate) fn append(
             "memory contains an obvious credential; remove it before saving"
         );
     }
+    insert_revision(connection, id, placement, version, reason, operation, now)
+}
+
+pub(crate) fn append_move(
+    transaction: &rusqlite::Transaction<'_>,
+    id: i64,
+    placement: &PlacementId,
+    version: &Version,
+    operation: &str,
+    now: &str,
+) -> Result<RevisionReceipt> {
+    // A move records the same stored body under a new placement, not a new submission.
+    insert_revision(
+        transaction,
+        id,
+        placement,
+        version,
+        "move",
+        Some(operation),
+        now,
+    )
+}
+
+fn insert_revision(
+    connection: &Connection,
+    id: i64,
+    placement: &PlacementId,
+    version: &Version,
+    reason: &str,
+    operation: Option<&str>,
+    now: &str,
+) -> Result<RevisionReceipt> {
     let revision = version
         .revision
         .checked_add(1)
@@ -755,7 +840,7 @@ fn checked_target(connection: &Connection, request: &RevisionRequest) -> Result<
     let version = current(connection, id, &request.placement)?;
     ensure!(
         Some(version.revision) == request.target_revision && version.state == "active",
-        "replacement revision conflict or replacement is not active"
+        conflict("replacement revision conflict or replacement is not active")
     );
     Ok(version)
 }
@@ -785,7 +870,10 @@ pub(crate) fn reject_legacy_operation_id(connection: &Connection, id: &str) -> R
         [id],
         |row| row.get(0),
     )?;
-    ensure!(!exists, "operation ID conflict: already used by a transfer");
+    ensure!(
+        !exists,
+        conflict("operation ID conflict: already used by a transfer")
+    );
     Ok(())
 }
 

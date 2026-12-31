@@ -138,7 +138,7 @@ fn visible_stack_orders_tiers_shadows_lower_topics_and_reports_counts() {
         Visibility::Shadowed(ref cause)
             if cause.source_order == 1 && cause.placement == "domain:engineering/rust"
     ));
-    assert_eq!(status.schema_version, "2.3");
+    assert_eq!(status.schema_version, "2.4");
     assert_eq!(status.addressable_total, 7);
     assert_eq!(status.effective_total, 4);
     assert_eq!(
@@ -186,15 +186,34 @@ fn deleting_more_specific_topics_restores_lower_visible_records() {
 
     // When
     let before = store::recall_visible(&connection, &sources, "release", 20, None, None).unwrap();
-    store::forget_at(
+    let repository_placement = PlacementId::Repository(repository.clone());
+    assert!(store::forget_at(&connection, &repository_placement, repository_id).is_err());
+    let preview =
+        memocap::revision::forget::preview(&connection, repository_id, &repository_placement)
+            .unwrap();
+    assert!(!memocap::revision::forget::confirm(
         &connection,
-        &PlacementId::Repository(repository.clone()),
         repository_id,
+        &repository_placement,
+        preview.revision,
+        &preview.digest,
+        "00000000-0000-0000-0000-000000000903",
     )
-    .unwrap();
+    .unwrap());
     let after_repository_delete =
         store::recall_visible(&connection, &sources, "release", 20, None, None).unwrap();
-    store::forget_at(&connection, &PlacementId::Domain(domain), domain_id).unwrap();
+    let domain_placement = PlacementId::Domain(domain);
+    let preview =
+        memocap::revision::forget::preview(&connection, domain_id, &domain_placement).unwrap();
+    assert!(!memocap::revision::forget::confirm(
+        &connection,
+        domain_id,
+        &domain_placement,
+        preview.revision,
+        &preview.digest,
+        "00000000-0000-0000-0000-000000000904",
+    )
+    .unwrap());
     let after_domain_delete =
         store::recall_visible(&connection, &sources, "release", 20, None, None).unwrap();
 

@@ -123,8 +123,33 @@ fn exact_origin_recall_isolates_repositories_and_default_forget_stays_scoped() {
     assert!(a_recall.contains("placement: repository:"));
 
     let cross_scope_forget = fixture.run(&fixture.repo_b, &["forget", &a_id.to_string()]);
-    assert_success(&cross_scope_forget);
-    assert_eq!(cross_scope_forget.stdout, b"not found #1\n");
+    assert_failure(
+        &cross_scope_forget,
+        "permanent deletion requires --placement and --preview or --confirm",
+    );
+    let repo_b_placement = memocap::scope::resolve_readonly(&fixture.repo_b).unwrap();
+    let wrong_placement_preview = fixture.run(
+        &fixture.repo_b,
+        &[
+            "forget",
+            &a_id.to_string(),
+            "--placement",
+            repo_b_placement.repository().as_str(),
+            "--preview",
+            "--json",
+        ],
+    );
+    assert_failure(
+        &wrong_placement_preview,
+        "memory not found in requested placement",
+    );
+    let wrong_placement_receipt: serde_json::Value =
+        serde_json::from_slice(&wrong_placement_preview.stdout).unwrap();
+    assert_eq!(wrong_placement_receipt["status"], "failed");
+    assert!(wrong_placement_receipt["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("memory not found in requested placement"));
 
     let a_list = fixture.run(&fixture.repo_a, &["list"]);
     assert_success(&a_list);
@@ -217,8 +242,10 @@ fn domain_selector_requires_attachment_and_mutates_only_its_exact_placement() {
         &[
             "forget",
             &saved_id(&repository).to_string(),
-            "--domain",
-            "platform/rust",
+            "--placement",
+            "domain:platform/rust",
+            "--preview",
+            "--json",
         ],
     );
 
@@ -227,14 +254,26 @@ fn domain_selector_requires_attachment_and_mutates_only_its_exact_placement() {
     assert_success(&repository);
     assert_success(&domain);
     assert_success(&universal);
-    assert_success(&wrong_delete);
-    assert_eq!(wrong_delete.stdout, b"not found #1\n");
+    assert_failure(&wrong_delete, "memory not found in requested placement");
+    let wrong_delete_receipt: serde_json::Value =
+        serde_json::from_slice(&wrong_delete.stdout).unwrap();
+    assert_eq!(wrong_delete_receipt["status"], "failed");
+    assert!(wrong_delete_receipt["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("memory not found in requested placement"));
     let domain_list = fixture.run(&fixture.repo_a, &["list", "--domain", "platform/rust"]);
     assert_success(&domain_list);
     let domain_list = String::from_utf8_lossy(&domain_list.stdout);
     assert!(domain_list.contains("domain value"));
     assert!(!domain_list.contains("repository value"));
     assert!(!domain_list.contains("universal value"));
+    let repository_list = fixture.run(&fixture.repo_a, &["list"]);
+    assert_success(&repository_list);
+    assert!(String::from_utf8_lossy(&repository_list.stdout).contains("repository value"));
+    let universal_list = fixture.run(&fixture.repo_a, &["list", "--universal"]);
+    assert_success(&universal_list);
+    assert!(String::from_utf8_lossy(&universal_list.stdout).contains("universal value"));
 }
 
 #[test]

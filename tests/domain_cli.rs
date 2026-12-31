@@ -39,6 +39,7 @@ impl Fixture {
             .args(arguments)
             .current_dir(&self.repository)
             .env("MEMOCAP_DATA_DIR", &self.data)
+            .env("MEMOCAP_DB", self.data.join("memocap.db"))
             .env("MEMOCAP_HOME", &self.home)
             .env_remove("MEMOCAP_ADDR")
             .env_remove("MEMOCAP_URL")

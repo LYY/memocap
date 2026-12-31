@@ -297,19 +297,32 @@ fn materialize(
             .transpose()
     };
     match exact() {
-        Ok(Some((memory, revision))) => receipt.results.push(crate::receipt::MemoryResult {
-            memory,
-            source_order: 0,
-            visibility: "visible".into(),
-            applicable_repositories: receipt
-                .targets
-                .iter()
-                .map(|target| target.repository_id.to_string())
-                .collect(),
-            shadowed_by: None,
-            applicability: None,
-            revision: Some(revision),
-        }),
+        Ok(Some((mut memory, mut revision))) => {
+            for field in [
+                &mut memory.content,
+                &mut memory.kind,
+                &mut memory.tags,
+                &mut memory.topic_key,
+            ] {
+                *field = crate::credentials::mask(field);
+            }
+            if let Some(conditions) = &mut revision.conditions {
+                *conditions = crate::credentials::mask(conditions);
+            }
+            receipt.results.push(crate::receipt::MemoryResult {
+                memory,
+                source_order: 0,
+                visibility: "visible".into(),
+                applicable_repositories: receipt
+                    .targets
+                    .iter()
+                    .map(|target| target.repository_id.to_string())
+                    .collect(),
+                shadowed_by: None,
+                applicability: None,
+                revision: Some(revision),
+            });
+        }
         Ok(None) => {
             receipt.warning =
                 Some("committed memory is no longer available for this receipt".into())

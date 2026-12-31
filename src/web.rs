@@ -15,6 +15,8 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+mod review;
+
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const MAX_BODY: usize = 64 * 1024;
 const DEFAULT_LIMIT: usize = 20;
@@ -25,12 +27,12 @@ tokio::task_local! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DirectoryIdentity {
+struct PathIdentity {
     device: u64,
     inode: u64,
 }
 
-impl DirectoryIdentity {
+impl PathIdentity {
     fn from_metadata(metadata: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
         Self {
@@ -50,11 +52,21 @@ struct DatabasePin {
     path: PathBuf,
     anchor: PathBuf,
     missing: Vec<OsString>,
-    anchor_identity: DirectoryIdentity,
-    parent_identity: std::sync::Mutex<Option<DirectoryIdentity>>,
+    anchor_identity: PathIdentity,
+    parent_identity: std::sync::Mutex<Option<PathIdentity>>,
+    file_identity: std::sync::Mutex<Option<PathIdentity>>,
 }
 
 impl DatabasePin {
+    fn file_identity(path: &FsPath) -> std::io::Result<Option<PathIdentity>> {
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => Ok(Some(PathIdentity::from_metadata(&metadata))),
+            Ok(_) => Err(std::io::Error::other("database is not a regular file")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn verified_path(&self) -> Result<PathBuf, DatabasePinError> {
         let anchor = std::fs::symlink_metadata(&self.anchor).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -65,7 +77,7 @@ impl DatabasePin {
         })?;
         if anchor.is_symlink()
             || !anchor.is_dir()
-            || DirectoryIdentity::from_metadata(&anchor) != self.anchor_identity
+            || PathIdentity::from_metadata(&anchor) != self.anchor_identity
         {
             return Err(DatabasePinError::Unavailable);
         }
@@ -86,7 +98,7 @@ impl DatabasePin {
             }
             let metadata =
                 std::fs::symlink_metadata(&current).map_err(|_| DatabasePinError::Unavailable)?;
-            let current_identity = DirectoryIdentity::from_metadata(&metadata);
+            let current_identity = PathIdentity::from_metadata(&metadata);
             let mut parent_identity = self
                 .parent_identity
                 .lock()
@@ -98,6 +110,18 @@ impl DatabasePin {
                 Some(_) => {}
                 None => *parent_identity = Some(current_identity),
             }
+        }
+        let mut identity = self
+            .file_identity
+            .lock()
+            .map_err(|_| DatabasePinError::Unavailable)?;
+        let observed =
+            Self::file_identity(&self.path).map_err(|_| DatabasePinError::Unavailable)?;
+        match (*identity, observed) {
+            (Some(expected), Some(current)) if expected == current => {}
+            (Some(_), _) => return Err(DatabasePinError::Unavailable),
+            (None, Some(current)) => *identity = Some(current),
+            (None, None) => return Err(DatabasePinError::Missing),
         }
         Ok(self.path.clone())
     }
@@ -219,6 +243,7 @@ fn secure_headers(response: &mut Response) {
 struct MemoryQuery {
     placement: Option<String>,
     kind: Option<String>,
+    state: Option<crate::revision::LifecycleState>,
     limit: Option<usize>,
     offset: Option<usize>,
 }
@@ -282,6 +307,7 @@ struct CleanupCancelBody {
 #[serde(deny_unknown_fields)]
 struct MemoryDetailQuery {
     placement: Option<String>,
+    state: Option<crate::revision::LifecycleState>,
 }
 
 #[derive(Debug)]
@@ -352,7 +378,7 @@ fn pin_database_path(path: PathBuf) -> anyhow::Result<DatabasePin> {
     if anchor_meta.is_symlink() || !anchor_meta.is_dir() {
         anyhow::bail!("database parent path is not a directory");
     }
-    let anchor_identity = DirectoryIdentity::from_metadata(&anchor_meta);
+    let anchor_identity = PathIdentity::from_metadata(&anchor_meta);
     missing.reverse();
     let mut resolved = resolved_parent;
     for component in &missing {
@@ -364,12 +390,14 @@ fn pin_database_path(path: PathBuf) -> anyhow::Result<DatabasePin> {
     } else {
         None
     };
+    let file_identity = DatabasePin::file_identity(&resolved)?;
     Ok(DatabasePin {
         path: resolved,
         anchor,
         missing,
         anchor_identity,
         parent_identity: std::sync::Mutex::new(parent_identity),
+        file_identity: std::sync::Mutex::new(file_identity),
     })
 }
 
@@ -402,6 +430,14 @@ async fn run(db: PathBuf) -> anyhow::Result<()> {
         .route("/api/placements", get(placements))
         .route("/api/memories", get(memories))
         .route("/api/memories/{id}", get(memory))
+        .route("/api/memories/{id}/history", get(review::history))
+        .route("/api/memories/{id}/revise", post(review::revise))
+        .route("/api/candidates", get(review::candidates))
+        .route("/api/candidates/{id}", get(review::candidate))
+        .route("/api/candidates/{id}/preview", post(review::preview))
+        .route("/api/candidates/{id}/review", post(review::confirm))
+        .route("/api/operations/{id}", get(review::operation))
+        .route("/api/capture/stats", get(review::stats))
         .route("/api/search", post(search))
         .route("/api/activity", get(activity_list))
         .route("/api/activity/{operation_id}", get(activity_show))
@@ -575,6 +611,10 @@ async fn asset(Path(path): Path<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../web/assets/api.js"),
         ),
+        "inbox.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../web/assets/inbox.js"),
+        ),
         "memories.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../web/assets/memories.js"),
@@ -661,19 +701,22 @@ async fn blocking<T: Send + 'static>(
     state: &AppState,
     f: impl FnOnce() -> Result<T, crate::workbench_read::ReadError> + Send + 'static,
 ) -> Result<T, ApiError> {
+    let state = state.clone();
     let permit = state
         .slots
         .clone()
         .try_acquire_owned()
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
     let result = tokio::task::spawn_blocking(move || {
+        state.database()?;
         let result = f();
+        state.database()?;
         drop(permit);
-        result
+        result.map_err(read_error)
     })
     .await
     .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
-    result.map_err(read_error)
+    result
 }
 
 fn read_error(error: crate::workbench_read::ReadError) -> ApiError {
@@ -743,9 +786,10 @@ async fn memories(
     let db = state.database()?;
     Ok(Json(
         blocking(&state, move || {
-            crate::workbench_read::WorkbenchRead::new(db).list(
+            crate::workbench_read::WorkbenchRead::new(db).list_selected(
                 query.placement.as_deref(),
                 query.kind.as_deref(),
+                query.state.unwrap_or_default(),
                 query.limit,
                 query.offset.unwrap_or(0),
             )
@@ -769,7 +813,11 @@ async fn memory(
     let db = state.database()?;
     Ok(Json(
         blocking(&state, move || {
-            crate::workbench_read::WorkbenchRead::new(db).detail(id, &placement)
+            crate::workbench_read::WorkbenchRead::new(db).detail_by_state(
+                id,
+                &placement,
+                query.state.unwrap_or_default(),
+            )
         })
         .await?,
     ))
@@ -845,14 +893,12 @@ async fn cleanup_preview(
         .try_acquire_owned()
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
     let result = tokio::task::spawn_blocking(move || {
-        let result = crate::activity::ActivityStore::open_readonly(&db)
-            .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            .and_then(|store| {
-                crate::activity::workbench::preview_cleanup(
-                    &store, &registry, &page, &body.from, &body.to,
-                )
-                .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            });
+        let store = open_activity(&state, &db, &request_id)?;
+        let result = crate::activity::workbench::preview_cleanup(
+            &store, &registry, &page, &body.from, &body.to,
+        )
+        .map_err(|error| preserve_operation_id(activity_error(error), &request_id));
+        state.database()?;
         drop(permit);
         result
     })
@@ -881,26 +927,35 @@ async fn cleanup_confirm(
         .try_acquire_owned()
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
     let result = tokio::task::spawn_blocking(move || {
-        let result = crate::activity::ActivityStore::open_readonly(&db)
-            .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            .and_then(|store| {
-                crate::activity::workbench::confirm_cleanup(
-                    &store,
-                    &registry,
-                    &page,
-                    &id,
-                    &body.from,
-                    &body.to,
-                    confirmation,
-                )
-                .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            });
+        let store = open_activity(&state, &db, &request_id)?;
+        let result = crate::activity::workbench::confirm_cleanup(
+            &store,
+            &registry,
+            &page,
+            &id,
+            &body.from,
+            &body.to,
+            confirmation,
+        )
+        .map_err(|error| preserve_operation_id(activity_error(error), &request_id));
         drop(permit);
         result
     })
     .await
     .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
     Ok(Json(result?))
+}
+
+fn open_activity(
+    state: &AppState,
+    path: &FsPath,
+    request_id: &str,
+) -> Result<crate::activity::ActivityStore, ApiError> {
+    state.database()?;
+    let store = crate::activity::ActivityStore::open_readonly(path)
+        .map_err(|error| preserve_operation_id(activity_error(error), request_id));
+    state.database()?;
+    store
 }
 
 async fn cleanup_cancel(
@@ -1044,49 +1099,46 @@ async fn activity_list(
         .try_acquire_owned()
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
     let value = tokio::task::spawn_blocking(move || {
-        let result = crate::activity::ActivityStore::open_readonly(&db)
-            .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            .and_then(|store| {
-                if let Some((metric, role, revision)) = drilldown {
-                    use crate::activity::workbench::DrilldownError;
-                    let value = crate::activity::workbench::drilldown(
-                        &store, &query, &metric, &role, &revision,
-                    )
-                    .map_err(|error| {
-                        let error = match error {
-                            DrilldownError::SnapshotChanged(_) => {
-                                api_error(StatusCode::CONFLICT, "snapshot_changed")
-                            }
-                            DrilldownError::Activity(error) => activity_error(error),
-                        };
-                        preserve_operation_id(error, &request_id)
-                    })?;
-                    Ok(page_activity(
-                        value.snapshot,
-                        value.items,
-                        ActivityPageMetadata::Drilldown {
-                            metric: value.metric,
-                            role: value.role,
-                        },
-                        limit,
-                        offset,
-                    ))
-                } else {
-                    let value =
-                        crate::activity::workbench::list(&store, &query).map_err(|error| {
-                            preserve_operation_id(activity_error(error), &request_id)
-                        })?;
-                    Ok(page_activity(
-                        value.snapshot,
-                        value.items,
-                        ActivityPageMetadata::List {
-                            coverage: value.coverage,
-                        },
-                        limit,
-                        offset,
-                    ))
-                }
-            });
+        let result = open_activity(&state, &db, &request_id).and_then(|store| {
+            if let Some((metric, role, revision)) = drilldown {
+                use crate::activity::workbench::DrilldownError;
+                let value = crate::activity::workbench::drilldown(
+                    &store, &query, &metric, &role, &revision,
+                )
+                .map_err(|error| {
+                    let error = match error {
+                        DrilldownError::SnapshotChanged(_) => {
+                            api_error(StatusCode::CONFLICT, "snapshot_changed")
+                        }
+                        DrilldownError::Activity(error) => activity_error(error),
+                    };
+                    preserve_operation_id(error, &request_id)
+                })?;
+                Ok(page_activity(
+                    value.snapshot,
+                    value.items,
+                    ActivityPageMetadata::Drilldown {
+                        metric: value.metric,
+                        role: value.role,
+                    },
+                    limit,
+                    offset,
+                ))
+            } else {
+                let value = crate::activity::workbench::list(&store, &query)
+                    .map_err(|error| preserve_operation_id(activity_error(error), &request_id))?;
+                Ok(page_activity(
+                    value.snapshot,
+                    value.items,
+                    ActivityPageMetadata::List {
+                        coverage: value.coverage,
+                    },
+                    limit,
+                    offset,
+                ))
+            }
+        });
+        state.database()?;
         drop(permit);
         result
     })
@@ -1109,12 +1161,11 @@ async fn analytics(
         .try_acquire_owned()
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
     let value = tokio::task::spawn_blocking(move || {
-        let result = crate::activity::ActivityStore::open_readonly(&db)
-            .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            .and_then(|store| {
-                crate::activity::workbench::analytics(&store, &query)
-                    .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            });
+        let result = open_activity(&state, &db, &request_id).and_then(|store| {
+            crate::activity::workbench::analytics(&store, &query)
+                .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
+        });
+        state.database()?;
         drop(permit);
         result
     })
@@ -1149,12 +1200,11 @@ async fn activity_show(
         .try_acquire_owned()
         .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
     let value = tokio::task::spawn_blocking(move || {
-        let result = crate::activity::ActivityStore::open_readonly(&db)
-            .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            .and_then(|store| {
-                crate::activity::workbench::show(&store, &activity_operation_id, &query)
-                    .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
-            });
+        let result = open_activity(&state, &db, &request_id).and_then(|store| {
+            crate::activity::workbench::show(&store, &activity_operation_id, &query)
+                .map_err(|error| preserve_operation_id(activity_error(error), &request_id))
+        });
+        state.database()?;
         drop(permit);
         result
     })

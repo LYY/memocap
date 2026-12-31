@@ -68,15 +68,25 @@ pub fn copy_move_observed(
             None => note.clone(),
         });
     }
-    let revision = revision::append(
-        &transaction,
-        memory_id,
-        &request.to,
-        &version,
-        request.action.as_str(),
-        Some(request.operation_id.as_str()),
-        &created_at,
-    )?;
+    let revision = match request.action {
+        CopyMoveAction::Copy => revision::append(
+            &transaction,
+            memory_id,
+            &request.to,
+            &version,
+            request.action.as_str(),
+            Some(request.operation_id.as_str()),
+            &created_at,
+        ),
+        CopyMoveAction::Move => revision::append_move(
+            &transaction,
+            memory_id,
+            &request.to,
+            &version,
+            request.operation_id.as_str(),
+            &created_at,
+        ),
+    }?;
     revision::record_result(
         &transaction,
         request.operation_id.as_str(),

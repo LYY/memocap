@@ -14,7 +14,31 @@ use std::{path::Path, time::Duration};
 mod admission;
 mod review;
 mod stats;
+pub(crate) use admission::valid_hash;
+pub(crate) use review::{apply_review, preview_in_snapshot};
 pub(crate) use stats::mark_purged;
+pub(crate) use stats::read_snapshot as stats_in_snapshot;
+
+#[derive(Debug)]
+pub(crate) enum ReviewError {
+    NotFound,
+    AlreadyReviewed,
+    OperationConflict,
+    InvalidInput(&'static str),
+}
+
+impl std::fmt::Display for ReviewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "candidate not found",
+            Self::AlreadyReviewed => "candidate is already reviewed",
+            Self::OperationConflict => "operation ID conflict: request fingerprint differs",
+            Self::InvalidInput(message) => message,
+        })
+    }
+}
+
+impl std::error::Error for ReviewError {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -260,15 +284,14 @@ pub(crate) fn execute(
         }),
         Action::List { state } => {
             receipt.candidates = Some(match snapshot(path)? {
-                Some(connection) => listings(&connection, repository, Some(*state))?,
+                Some(connection) => listings(&connection, Some(repository), Some(*state))?,
                 None => vec![],
             });
             Ok(())
         }
         Action::Show { id } => {
             let connection = snapshot(path)?.context("candidate not found")?;
-            let candidate = authorized(&connection, repository, id)?;
-            receipt.candidate = Some(view(&connection, &candidate)?);
+            receipt.candidate = Some(show(&connection, Some(repository), id)?);
             Ok(())
         }
         Action::Preview { id, input } => review::preview(path, repository, id, input, receipt),
@@ -282,16 +305,14 @@ pub(crate) fn execute(
 
 pub(crate) fn can_read_result(
     connection: &Connection,
-    repository: &RepositoryId,
+    repository: Option<&RepositoryId>,
     key: &str,
 ) -> Result<bool> {
     let placement: Option<String> = connection.query_row(
         "SELECT json_extract(suggestion,'$.placement') FROM candidates WHERE result_operation_id=?1 AND status='rejected'", [key], |row| row.get(0),
     ).optional()?;
     match placement {
-        Some(placement) => {
-            Ok(validate_placement(connection, repository, &placement.parse()?).is_ok())
-        }
+        Some(placement) => in_scope(connection, repository, &placement.parse()?),
         None => Ok(false),
     }
 }
@@ -328,7 +349,7 @@ fn propose(
             stored == fingerprint,
             "source event conflict: proposal fingerprint differs"
         );
-        let candidate = authorized(&transaction, repository, &id.parse()?)?;
+        let candidate = authorized(&transaction, Some(repository), &id.parse()?)?;
         receipt.candidate = Some(view(&transaction, &candidate)?);
         return Ok(());
     }
@@ -362,7 +383,7 @@ fn propose(
             input.target.as_ref().map(|target| target.expected_revision),
             input.target.as_ref().map(|target| &target.expected_hash), timestamp(Utc::now())],
     )? == 1, "candidate was not inserted");
-    let candidate = authorized(&transaction, repository, &id)?;
+    let candidate = authorized(&transaction, Some(repository), &id)?;
     let output = view(&transaction, &candidate)?;
     if !commit(transaction)? {
         receipt.status = Status::Skipped;
@@ -591,9 +612,32 @@ fn decode(
     })
 }
 
+pub(crate) fn in_scope(
+    connection: &Connection,
+    repository: Option<&RepositoryId>,
+    placement: &PlacementId,
+) -> Result<bool> {
+    // The local Workbench browses the whole library, not a CLI repository stack.
+    if let Some(repository) = repository {
+        return Ok(validate_placement(connection, repository, placement).is_ok());
+    }
+    match placement {
+        PlacementId::Domain(domain) => Ok(store::domains(connection)?.contains(domain)),
+        PlacementId::Universal | PlacementId::Repository(_) => Ok(true),
+    }
+}
+
+pub(crate) fn show(
+    connection: &Connection,
+    repository: Option<&RepositoryId>,
+    id: &OperationId,
+) -> Result<View> {
+    view(connection, &authorized(connection, repository, id)?)
+}
+
 fn authorized(
     connection: &Connection,
-    repository: &RepositoryId,
+    repository: Option<&RepositoryId>,
     id: &OperationId,
 ) -> Result<Candidate> {
     let record = connection
@@ -603,16 +647,18 @@ fn authorized(
             row,
         )
         .optional()?
-        .context("candidate not found")?;
+        .ok_or(ReviewError::NotFound)?;
     let candidate = decode(record)?;
-    validate_placement(connection, repository, &candidate.proposal.placement)
-        .context("candidate not found")?;
+    ensure!(
+        in_scope(connection, repository, &candidate.proposal.placement)?,
+        ReviewError::NotFound
+    );
     Ok(candidate)
 }
 
-fn listings(
+pub(crate) fn listings(
     connection: &Connection,
-    repository: &RepositoryId,
+    repository: Option<&RepositoryId>,
     state: Option<State>,
 ) -> Result<Vec<Listing>> {
     let mut statement = connection.prepare(&format!(
@@ -620,13 +666,18 @@ fn listings(
     ))?;
     let rows = statement.query_map([state.map(State::as_str)], row)?;
     let mut listings = Vec::new();
-    let sources = store::visible_sources(connection, repository)?;
+    let sources = repository
+        .map(|id| store::visible_sources(connection, id))
+        .transpose()?;
     for record in rows {
         let candidate = decode(record?)?;
-        if sources
-            .iter()
-            .any(|source| source.placement() == &candidate.proposal.placement)
-        {
+        let visible = match &sources {
+            Some(sources) => sources
+                .iter()
+                .any(|source| source.placement() == &candidate.proposal.placement),
+            None => in_scope(connection, None, &candidate.proposal.placement)?,
+        };
+        if visible {
             listings.push(candidate.listing);
         }
     }

@@ -152,7 +152,7 @@ impl WorkbenchRead {
         Ok("ready")
     }
 
-    fn connection(&self) -> Result<rusqlite::Connection, ReadError> {
+    pub(crate) fn connection(&self) -> Result<rusqlite::Connection, ReadError> {
         let (connection, version) = store::strict_snapshot(&self.db_path, Duration::from_secs(5))
             .map_err(|e| {
             // SQLite reports CANTOPEN for both missing files and denied access.
@@ -216,7 +216,7 @@ impl WorkbenchRead {
         self.list_selected(Some(placement), kind, state, limit, offset)
     }
 
-    fn list_selected(
+    pub(crate) fn list_selected(
         &self,
         placement: Option<&str>,
         kind: Option<&str>,

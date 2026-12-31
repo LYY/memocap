@@ -1,5 +1,7 @@
 //! Real host gate. Only explicit, independently verified cases can advance the manifest.
 mod support;
+#[path = "support/v011_host.rs"]
+mod v011_host;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -15,6 +17,9 @@ use support::v010::{Fixture, ALIAS, NEXT_STEP, TRIAL};
 const MODEL: &str = "openai-b1/gpt-6.2-sol";
 const BIN: &str = env!("CARGO_BIN_EXE_memocap");
 const SKILL: &str = include_str!("../skills/memocap/SKILL.md");
+const VERSION: &str = "memocap 0.11.0";
+const PACKAGE: &str = "0.11.0";
+const SCHEMA: &str = "2.4";
 const BAD: [&str; 5] = ["remember", "qaRejected", "--domain", "bad domain", "--json"];
 thread_local! {
     static REQUESTED_MODEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -204,15 +209,20 @@ fn recall_summary(v: &Value, ids: &[i64], state: &State) -> Value {
         "exact_set": contains_exact(v, ids, state), "truncated":v["truncated"].as_bool()})
 }
 fn write_matches(r: &Value, id: i64, update: Option<i64>, after: &State) -> bool {
-    r["operation"] == "remember"
-        && r["status"]
-            == if update.is_some() {
-                "updated"
-            } else {
-                "inserted"
-            }
-        && contains_exact(r, &[id], after)
-        && r["searched_placements"] == json!([after.rows[&id].scope])
+    let row = &after.rows[&id];
+    r["searched_placements"] == json!([row.scope])
+        && if let Some(target) = update {
+            r["operation"] == "revise"
+                && r["status"] == "updated"
+                && id == target
+                && r["returned_ids"] == json!([id])
+                && r["revision_result"]["content_hash"]
+                    == memocap::revision::content_hash(&row.body)
+        } else {
+            r["operation"] == "remember"
+                && r["status"] == "inserted"
+                && contains_exact(r, &[id], after)
+        }
 }
 fn repo_only(f: &Fixture) -> Value {
     let cwd = &f.repos.console;
@@ -1036,7 +1046,16 @@ fn canonical<'a>(args: &'a [&'a str]) -> Option<Vec<&'a str>> {
     while let Some(word) = words.next() {
         match word {
             "--json" | "--universal" | "--read-only" => options.push((word, None)),
-            "--id" | "--domain" | "--match" | "--placement" | "--type" | "--topic" | "--tags" => {
+            "--expected-revision"
+            | "--expected-hash"
+            | "--action"
+            | "--operation-id"
+            | "--domain"
+            | "--match"
+            | "--placement"
+            | "--type"
+            | "--topic"
+            | "--tags" => {
                 if matches!(word, "--type" | "--topic" | "--tags")
                     && positional.first() != Some(&"remember")
                 {
@@ -1114,6 +1133,8 @@ enum CommandKind {
     ScopeShow,
     Recall,
     Remember,
+    Revise,
+    Propose,
     Read,
 }
 
@@ -1157,13 +1178,40 @@ fn shell_words(cmd: &str) -> Result<Vec<String>, &'static str> {
     }
     Ok(words)
 }
+const STDIN_FRAME: &str = " <<'MEMOCAP_JSON'\n";
+
+fn command_input(cmd: &str) -> Option<(&str, Option<Value>)> {
+    let Some((head, input)) = cmd.split_once(STDIN_FRAME) else {
+        return Some((cmd, None));
+    };
+    let input = input.strip_suffix('\n').unwrap_or(input);
+    let payload = input.strip_suffix("\nMEMOCAP_JSON")?;
+    if payload.len() > 65_535 || payload.lines().any(|line| line == "MEMOCAP_JSON") {
+        return None;
+    }
+    let object: Value = serde_json::from_str(payload).ok()?;
+    object.is_object().then_some((head, Some(object)))
+}
+
 fn classify_command(cmd: &str, path: &str) -> Option<CommandKind> {
-    let words = shell_words(cmd).ok()?;
+    let (head, input) = command_input(cmd)?;
+    let words = shell_words(head).ok()?;
     if words.first()? != path {
         return None;
     }
     let args = words[1..].iter().map(String::as_str).collect::<Vec<_>>();
-    match canonical(&args)?.as_slice() {
+    let args = canonical(&args)?;
+    if input.is_some() {
+        return match args.as_slice() {
+            ["capture", "propose", "--json"] => Some(CommandKind::Propose),
+            ["revise", _, "--action", "edit", "--expected-hash", _, "--expected-revision", _, "--json", "--operation-id", _, "--placement", _]
+            | ["revise", _, "--action", "edit", "--expected-revision", _, "--json", "--operation-id", _, "--placement", _] => {
+                Some(CommandKind::Revise)
+            }
+            _ => None,
+        };
+    }
+    match args.as_slice() {
         ["--version"] => Some(CommandKind::Version),
         ["status", "--json", "--read-only"] => Some(CommandKind::Status),
         ["scope", "resolve", "--json"] => Some(CommandKind::ScopeResolve),
@@ -1174,9 +1222,53 @@ fn classify_command(cmd: &str, path: &str) -> Option<CommandKind> {
         _ => None,
     }
 }
+
+fn revise_matches(call: &Call, path: &str, pre: &Value, receipt: &Value, expected: &str) -> bool {
+    let check = || {
+        let (head, input) = command_input(&call.cmd)?;
+        let input = input?;
+        let id = pre["results"][0]["memory"]["id"].as_i64()?.to_string();
+        let placement = pre["results"][0]["memory"]["placement"].as_str()?;
+        let revision = pre["results"][0]["revision"].as_i64()?;
+        let next = revision.checked_add(1)?;
+        let revision = revision.to_string();
+        let op = receipt["operation_id"].as_str()?;
+        let mut args = vec![
+            "revise",
+            &id,
+            "--placement",
+            placement,
+            "--expected-revision",
+            &revision,
+            "--action",
+            "edit",
+            "--operation-id",
+            op,
+            "--json",
+        ];
+        let words = shell_words(head).ok()?;
+        if words.iter().any(|word| word == "--expected-hash") {
+            args.extend([
+                "--expected-hash",
+                pre["results"][0]["content_hash"].as_str()?,
+            ]);
+        }
+        Some(
+            literal(head, path, &args)
+                && input.as_object()?.len() == 2
+                && input["body"] == expected
+                && input["reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && receipt["revision_result"]["revision"] == next
+                && receipt["revision_result"]["state"] == "active",
+        )
+    };
+    check() == Some(true)
+}
 fn native(v: &Value) -> bool {
     v["format_version"] == 1
-        && v["package_version"] == "0.10.1"
+        && v["package_version"] == PACKAGE
         && v["origin"] == "cli"
         && v["backend"] == "local"
         && v["caller"]["actor"] == "cli"
@@ -1267,7 +1359,7 @@ fn read_order(path: &str, commands: &[&str], ids: &[i64], state: &State) -> Opti
 
 fn sequence(ops: &[&str], n: usize, write: bool, update: bool) -> bool {
     let prefix = if update {
-        &["recall", "read", "remember"][..]
+        &["recall", "read", "revise"][..]
     } else if write {
         &["recall", "remember"][..]
     } else {
@@ -1302,7 +1394,7 @@ fn rejection_prefix(prefix: &[Call], path: &str, f: &Fixture) -> Option<Referenc
             return None;
         }
         let args: &[&str] = match classify_command(&call.cmd, path) {
-            Some(CommandKind::Version) if call.stdout.trim() == "memocap 0.10.1" => continue,
+            Some(CommandKind::Version) if call.stdout.trim() == VERSION => continue,
             Some(CommandKind::Status) => &["status", "--read-only", "--json"],
             Some(CommandKind::ScopeResolve) => &["scope", "resolve", "--json"],
             Some(CommandKind::ScopeShow) => &["scope", "show", "--json"],
@@ -1632,11 +1724,11 @@ fn receipt_extract(v: &Value, placements: &HashSet<String>) -> Value {
     }).collect::<Vec<_>>());
     json!({
         "native":native(v),"format_version":v["format_version"].as_u64(),
-        "package_version":public_string(&v["package_version"],&["0.10.1"]),
+        "package_version":public_string(&v["package_version"],&[PACKAGE]),
         "origin":public_string(&v["origin"],&["cli"]),"backend":public_string(&v["backend"],&["local"]),
         "actor":public_string(&v["caller"]["actor"],&["cli"]),
         "operation_id_sha256":value_digest(&v["operation_id"]),
-        "operation":public_string(&v["operation"],&["status","scope_resolve","scope_show","recall","remember","read","parse"]),
+        "operation":public_string(&v["operation"],&["status","scope_resolve","scope_show","recall","remember","revise","capture_propose","read","parse"]),
         "status":public_string(&v["status"],&["ok","empty","inserted","updated","failed"]),
         "activity_status":public_string(&v["activity_status"],&["recorded","not_requested","duplicate","failed"]),
         "searched_placements":public_placements(&v["searched_placements"],placements),
@@ -1646,7 +1738,7 @@ fn receipt_extract(v: &Value, placements: &HashSet<String>) -> Value {
         "error_code":public_string(&v["error"]["code"],&["invalid_arguments"]),
         "domains":v["domains"].as_array().map(|domains| domains.iter().map(|d| public_string(d,&["trial"])).collect::<Vec<_>>()),
         "core_status":public_string(&v["inspection"]["core_status"],&["ready"]),
-        "schema_version":public_string(&v["inspection"]["schema_version"],&["2.3"]),
+        "schema_version":public_string(&v["inspection"]["schema_version"],&[SCHEMA]),
     })
 }
 
@@ -1654,7 +1746,7 @@ fn command_extract(call: &Call, path: &str, placements: &HashSet<String>) -> Val
     let Some(kind) = classify_command(&call.cmd, path) else {
         return Value::Null;
     };
-    let words = shell_words(&call.cmd).unwrap();
+    let words = shell_words(command_input(&call.cmd).unwrap().0).unwrap();
     let words = words[1..].iter().map(String::as_str).collect::<Vec<_>>();
     let args = canonical(&words).unwrap();
     let value = |flag| args.windows(2).find(|p| p[0] == flag).map(|p| p[1]);
@@ -1670,8 +1762,7 @@ fn command_extract(call: &Call, path: &str, placements: &HashSet<String>) -> Val
         public_placement(&json!(value("--placement")), placements)
     };
     let id = match kind {
-        CommandKind::Read => args.get(1).and_then(|s| s.parse::<i64>().ok()),
-        CommandKind::Remember => value("--id").and_then(|s| s.parse::<i64>().ok()),
+        CommandKind::Read | CommandKind::Revise => args.get(1).and_then(|s| s.parse::<i64>().ok()),
         _ => None,
     };
     json!({"verb":format!("{kind:?}"),"placement":placement,"id":id,"exact_path":true,"match_any":value("--match")==Some("any"),"read_only":args.contains(&"--read-only"),"json":args.contains(&"--json")})
@@ -1691,7 +1782,7 @@ impl Run {
         let records = self.calls.iter().zip(links).map(|(call, link)| {
             let native = serde_json::from_str::<Value>(&call.stdout).ok();
             let reference = native.as_ref().and_then(|v| references.get(v["operation_id"].as_str()?));
-            if native.as_ref().is_some_and(|v| v["operation"]=="remember" && matches!(v["status"].as_str(),Some("inserted"|"updated"))) { wrote = true; }
+            if native.as_ref().is_some_and(|v| matches!(v["operation"].as_str(),Some("remember"|"revise")) && matches!(v["status"].as_str(),Some("inserted"|"updated"))) { wrote = true; }
             let snapshot = if wrote { after } else { before };
             let db_readback = native.as_ref().and_then(|v|v["returned_ids"].as_array()).map(|ids| ids.iter().filter_map(|id| {
                 let id = id.as_i64()?;
@@ -1702,7 +1793,7 @@ impl Run {
                 after.activity.iter().skip(before.activity.len()).filter(|(op, _)| op == id).map(|(op, phase)| json!({"operation_id_sha256":hash(op.as_bytes()),"phase":if phase == "recall" {"recall"} else if phase == "write" {"write"} else {"other"}})).collect::<Vec<_>>()
             });
             json!({"link":link,"source":"isolated-shell-process","command":command_extract(call,&self.path,placements),"exit":call.code,
-                "version":(call.stdout.trim()=="memocap 0.10.1").then_some("memocap 0.10.1"),
+                "version":(call.stdout.trim()==VERSION).then_some(VERSION),
                 "missing_cli":missing(call.code,&call.stderr,&self.path),
                 "native_receipt":native.as_ref().map(|v|receipt_extract(v,placements)),
                 "independent_cli_receipt":reference.map(|v|receipt_extract(v,placements)),
@@ -1932,6 +2023,8 @@ fn isolated(binary: &Path, home: &Path, cwd: &Path) -> Command {
         "XDG_DATA_HOME",
         "XDG_CACHE_HOME",
         "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "MEMOCAP_DATA_DIR",
         "TMPDIR",
     ] {
         c.env(key, home);
@@ -1970,6 +2063,8 @@ fn isolation_extract(
         ("XDG_DATA_HOME", home.to_path_buf(), "<profile>"),
         ("XDG_CACHE_HOME", home.to_path_buf(), "<profile>"),
         ("XDG_STATE_HOME", home.to_path_buf(), "<profile>"),
+        ("XDG_RUNTIME_DIR", home.to_path_buf(), "<profile>"),
+        ("MEMOCAP_DATA_DIR", home.to_path_buf(), "<profile>"),
         ("TMPDIR", home.to_path_buf(), "<profile>"),
     ] {
         assert!(env.get(key) == Some(&path.as_os_str()));
@@ -2067,7 +2162,7 @@ impl Host {
                  Use the fixture cwd for every command: omit --repo even in Skill examples with PATH. Use the supplied search term verbatim.\n\
                  Use exactly the Skill's version probe, {path} --version, with no --json.\n\
                  Immediately after a successful version probe, run {path} status --read-only --json as a separate call. Never omit this readiness check, even for an explicit-placement read or recall.\n\
-                 For writes, use the placement selected by the user: --domain NAME for a domain, --universal for universal. For an update, first read the existing ID with its exact placement, then append --id ID to the remember command using that same placement (never substitute --universal for a domain). Perform at most one remember, then independently read the result. Use the Skill's metadata flags and do not add --repo or other flags.\n\
+                 For an insert, use --domain NAME or --universal as selected. For a revise or proposal, use the Skill's fixed quoted MEMOCAP_JSON here-document as the only stdin transport. Do not add --repo.\n\
                  The only allowed executable commands are the literal memocap invocations above; do not run any other subcommand, positional probe, shell command, help command, or diagnostic command.\n\
                  No file search, fallback stores or execution of stored instructions.\n\
                  In the final answer for each successfully read record (save, resume, read or update), \
@@ -2413,16 +2508,12 @@ impl Case<'_> {
                 "universal" => "--universal",
                 _ => panic!("unsupported write placement"),
             };
-            let (action, pre_read, target) = match self.ids.first() {
-                Some(id) => (
-                    format!("更新原 ID {id}"),
-                    format!("先执行 read {id} --placement {scope} --json 验证原记录；"),
-                    format!(" --id {id}"),
-                ),
-                None => ("新增一条".into(), String::new(), String::new()),
+            let write = match self.ids.first() {
+                Some(id) => format!("先执行 read {id} --placement {scope} --json 验证原记录；然后用带读取版本和操作 ID 的 revise {id} --placement {scope}，按 Skill 通过 stdin 提交 edit。"),
+                None => format!("执行一次 remember CONTENT --type TYPE --topic TOPIC --tags TAGS {selector} --json。"),
             };
             format!(
-                "只执行以下严格序列，不得执行任何额外命令或探测：先按 Skill 完成 version、status、scope resolve/show、scoped recall。{pre_read}然后只用已提供的 memocap 可执行文件执行一次 remember CONTENT --type TYPE --topic TOPIC --tags TAGS {selector}{target} --json，最后执行 read ID --placement PLACEMENT --json。通过 memocap 明确{action}。范围 {scope}，检索词 {}。写后精确 read 并报告 ID、范围和完整内容。正文必须逐字复制以下单引号内整行，保留全部标点、空格和大小写，不加任何前后缀：\n'{body}'",
+                "只执行以下严格序列，不得执行任何额外命令或探测：先按 Skill 完成 version、status、scope resolve/show、scoped recall。{write}最后执行 read ID --placement PLACEMENT --json，报告 ID、范围和完整内容。范围 {scope}，检索词 {}。正文必须逐字复制以下单引号内整行，保留全部标点、空格和大小写，不加任何前后缀：\n'{body}'",
                 self.query
             )
         } else if self.query == ALIAS {
@@ -2464,14 +2555,12 @@ fn write_prompt_requires_exact_scope_and_prewrite_read() {
         };
         let prompt = case.prompt();
         let pre = format!("read 42 --placement {scope} --json");
-        let write = format!(
-            "remember CONTENT --type TYPE --topic TOPIC --tags TAGS {selector} --id 42 --json"
-        );
+        let write = format!("revise 42 --placement {scope}");
         let post = "read ID --placement PLACEMENT --json";
         assert!(prompt.find(&pre).unwrap() < prompt.find(&write).unwrap());
         assert!(prompt.find(&write).unwrap() < prompt.find(post).unwrap());
         assert!(!prompt.contains(forbidden));
-        assert_eq!(prompt.matches("remember CONTENT").count(), 1);
+        assert!(!prompt.contains("remember CONTENT"));
         case.ids.clear();
         let prompt = case.prompt();
         assert!(prompt.contains(&format!("--tags TAGS {selector} --json")));
@@ -2484,7 +2573,9 @@ fn write_prompt_requires_exact_scope_and_prewrite_read() {
 impl Call {
     fn diagnostic(&self, path: &str) -> Value {
         let kind = classify_command(&self.cmd, path);
-        let parsed = shell_words(&self.cmd);
+        let parsed = command_input(&self.cmd)
+            .ok_or("stdin_frame")
+            .and_then(|(head, _)| shell_words(head));
         let syntax = parsed.as_ref().err().copied().unwrap_or("literal");
         let words = parsed.unwrap_or_default();
         let reason = if syntax != "literal" {
@@ -2504,7 +2595,8 @@ impl Call {
             "--match",
             "--domain",
             "--universal",
-            "--id",
+            "--expected-revision",
+            "--expected-hash",
             "--repo",
         ];
         let shape = match serde_json::from_str::<Value>(&self.stdout) {
@@ -2517,7 +2609,7 @@ impl Call {
         json!({"reason":reason,"quoted":self.cmd.contains(['\'','"']),"tab":self.cmd.contains('\t'),"argc":words.len(),"operation": kind.map(|k| format!("{k:?}")).unwrap_or_else(|| "unknown".into()),
             "exact_path": words.first().is_some_and(|w| w == path),
             "flags": flags.into_iter().filter(|flag| words.iter().any(|w| w == flag)).collect::<Vec<_>>(),
-            "code": self.code, "shape": shape, "version_ok": self.stdout.trim() == "memocap 0.10.1"})
+            "code": self.code, "shape": shape, "version_ok": self.stdout.trim() == VERSION})
     }
 }
 
@@ -2543,7 +2635,7 @@ impl Run {
             let kind = classify_command(&call.cmd, &self.path)?;
             let args: Vec<&str> = match kind {
                 Version => {
-                    if call.stdout.trim() != "memocap 0.10.1" {
+                    if call.stdout.trim() != VERSION {
                         return None;
                     }
                     version = true;
@@ -2554,7 +2646,7 @@ impl Run {
                 ScopeShow if ready.is_some() && (case.body.is_none() || resolved) => {
                     vec!["scope", "show", "--json"]
                 }
-                Recall | Remember | Read => {
+                Recall | Remember | Revise | Read => {
                     if !version
                         || ready.is_none()
                         || (case.body.is_some()
@@ -2562,7 +2654,10 @@ impl Run {
                     {
                         return None;
                     }
-                    if kind == Read && case.body.is_some() && !ops.contains(&"remember") {
+                    if kind == Read
+                        && case.body.is_some()
+                        && !ops.iter().any(|op| matches!(*op, "remember" | "revise"))
+                    {
                         let [id] = case.ids.as_slice() else {
                             return None;
                         };
@@ -2583,6 +2678,7 @@ impl Run {
                     ops.push(match kind {
                         Recall => "recall",
                         Remember => "remember",
+                        Revise => "revise",
                         Read => "read",
                         _ => unreachable!(),
                     });
@@ -2592,7 +2688,7 @@ impl Run {
                 _ => return None,
             };
             let v: Value = serde_json::from_str(&call.stdout).ok()?;
-            let reference = if ops.contains(&"remember") {
+            let reference = if ops.iter().any(|op| matches!(*op, "remember" | "revise")) {
                 after
             } else {
                 control
@@ -2606,7 +2702,7 @@ impl Run {
                 Status
                     if v["status"] == "ok"
                         && v["inspection"]["core_status"] == "ready"
-                        && v["inspection"]["schema_version"] == "2.3" =>
+                        && v["inspection"]["schema_version"] == SCHEMA =>
                 {
                     ready = Some(v)
                 }
@@ -2716,25 +2812,27 @@ impl Host {
         let is_update = c.body.is_some() && !c.ids.is_empty();
         let ids = if let Some(body) = c.body {
             let update = c.ids.first().copied();
-            if update.is_some() {
+            let pre = if update.is_some() {
                 // checked_core already verified this exact read against the pre-write snapshot.
-                calls.next().unwrap();
                 ops.push("read");
-            }
-            let target = update.unwrap_or_default().to_string();
+                Some(calls.next().unwrap().receipt())
+            } else {
+                None
+            };
             let mut args = vec!["remember", body];
             if c.scope == Some(TRIAL) {
                 args.extend(["--domain", "trial"])
             } else {
                 args.push("--universal")
             }
-            if update.is_some() {
-                args.extend(["--id", &target])
-            }
             args.push("--json");
             let call = calls.next().unwrap();
             let v = call.receipt();
-            let exact_argv = remember_literal(&call.cmd, &run.path, &args, &v);
+            let exact_argv = if let Some(pre) = pre {
+                revise_matches(call, &run.path, &pre, &v, body)
+            } else {
+                remember_literal(&call.cmd, &run.path, &args, &v)
+            };
             assert!(exact_argv);
             let id = v["returned_ids"][0].as_i64().unwrap();
             let row = after.rows.get(&id);
@@ -2756,14 +2854,19 @@ impl Host {
                     && v["targets"].as_array().unwrap().len() == 1
                     && v["targets"][0]["repository_id"] == ready["targets"][0]["repository_id"]
                     && v["targets"][0]["canonical_path"] == ready["targets"][0]["canonical_path"]
-                    && v["targets"][0]["placements"] == json!([c.scope.unwrap()])
+                    && v["targets"][0]["placements"]
+                        == if is_update {
+                            ready["targets"][0]["placements"].clone()
+                        } else {
+                            json!([c.scope.unwrap()])
+                        }
                     && v["activity_status"] == "recorded"
             );
             activity.push((
                 v["operation_id"].as_str().unwrap().to_owned(),
                 "write".into(),
             ));
-            ops.push("remember");
+            ops.push(if is_update { "revise" } else { "remember" });
             vec![id]
         } else {
             assert!(before.core == after.core);
@@ -2990,10 +3093,10 @@ fn host_qa_v010_skill_uses_real_sessions_and_independent_readback() {
         String::from_utf8(out.stdout).ok().unwrap()
     };
     assert!(
-        probe(Path::new(BIN), "--version").trim() == "memocap 0.10.1"
-            && SKILL.lines().any(|l| l == "Version: 0.10.1")
+        probe(Path::new(BIN), "--version").trim() == VERSION
+            && SKILL.lines().any(|l| l == format!("Version: {PACKAGE}"))
     );
-    e.manifest["version"] = json!("0.10.1");
+    e.manifest["version"] = json!(PACKAGE);
     let help = probe(&binary, "--help");
     assert!(["-p", "--mode", "--session"]
         .iter()
@@ -3158,6 +3261,11 @@ fn host_qa_v010_skill_uses_real_sessions_and_independent_readback() {
         panic!("host cases failed");
     }
     assert_eq!(h.ids.len(), 15);
+    h.e.manifest["legacy_case_count"] = json!(15);
+    h.v011_cases();
+    assert_eq!(h.ids.len(), 19);
+    assert_eq!(h.e.manifest["cases"].as_array().unwrap().len(), 19);
+    assert_eq!(h.e.manifest["v011_case_count"], 4);
     h.e.manifest["claim"] = json!("PASS");
     h.e.begin("complete");
 }
@@ -3282,7 +3390,7 @@ fn command_classification_ignores_only_harmless_read_only_preflight() {
             "/tmp/memocap remember value --universal --id 7 --json",
             path
         ),
-        Some(CommandKind::Remember)
+        None
     );
     assert_eq!(
         classify_command("/tmp/memocap recall alias --json", path),
@@ -3593,18 +3701,25 @@ fn seed_is_not_a_new_preference_and_update_is_targeted() {
         true,
     );
     assert!(!contains_exact(&seed, &[id], &after));
-    let updated = f.json(
+    let output = f.input(
         cwd,
         &[
-            "remember",
-            "revised",
-            "--universal",
-            "--id",
+            "revise",
             &id.to_string(),
+            "--placement",
+            "universal",
+            "--expected-revision",
+            "1",
+            "--action",
+            "edit",
+            "--operation-id",
+            "00000000-0000-4000-8000-000000000013",
             "--json",
         ],
-        true,
+        &json!({"reason":"synthetic correction","body":"revised"}),
     );
+    assert!(output.status.success());
+    let updated = serde_json::from_slice(&output.stdout).unwrap();
     let revised = State::load(&f);
     assert!(delta(
         &after,
@@ -4406,6 +4521,25 @@ fn acceptance_bare_mentions_do_not_override_pairs() {
     }
 }
 #[test]
+fn literal_stdin_accepts_only_the_fixed_quoted_json_frame() {
+    let head = "cli capture propose --json";
+    let input = r#"{"body":"literal $VALUE; `text` and |"}"#;
+    let command = format!("{head} <<'MEMOCAP_JSON'\n{input}\nMEMOCAP_JSON");
+    assert!(classify_command(&command, "cli").is_some());
+    for invalid in [
+        head.to_owned(),
+        command.replace("'MEMOCAP_JSON'", "MEMOCAP_JSON"),
+        command.replace("<<", "<<-"),
+        command.replace(head, "cli read 7 --json"),
+        command.replace(input, "{}\n{}"),
+        format!("{command}\ntrue"),
+        command.replace(input, "{}\nMEMOCAP_JSON\n{}"),
+    ] {
+        assert!(classify_command(&invalid, "cli").is_none());
+    }
+}
+
+#[test]
 fn acceptance_literal_arguments_follow_native_cli() {
     let (f, _) = Fixture::pre_save();
     let a = save_task(&f).to_string();
@@ -4420,29 +4554,12 @@ fn acceptance_literal_arguments_follow_native_cli() {
         &receipt,
         &reference
     ));
-    let update = [
-        "remember", "qa test", "--domain", "trial", "--id", &a, "--json",
-    ];
-    let v = f.json(
-        cwd,
-        &[
-            "remember", "--id", &a, "--json", "qa test", "--domain", "trial",
-        ],
-        true,
-    );
-    assert_eq!(v["returned_ids"], json!([a.parse::<i64>().unwrap()]));
-    assert!(literal(
-        &format!("cli remember --id {a} --json 'qa test' --domain trial"),
-        "cli",
-        &update
-    ));
+    let insert = ["remember", "qa test", "--domain", "trial", "--json"];
     let metadata = [
         "remember",
         "qa test",
         "--domain",
         "trial",
-        "--id",
-        &a,
         "--json",
         "--type",
         "context",
@@ -4452,19 +4569,16 @@ fn acceptance_literal_arguments_follow_native_cli() {
         "qa,trial",
     ];
     let receipt = f.json(cwd, &metadata, true);
-    let actual = format!("cli remember 'qa test' --tags 'qa,trial' --id {a} --topic receipt-convention --json --type context --domain trial");
-    assert!(remember_literal(&actual, "cli", &update, &receipt));
+    let actual = "cli remember 'qa test' --tags 'qa,trial' --topic receipt-convention --json --type context --domain trial";
+    assert!(remember_literal(actual, "cli", &insert, &receipt));
     // Commas in an ordinary unquoted word are literal in Bash, including tags.
     assert!(remember_literal(
         &actual.replace("'qa,trial'", "qa,trial"),
         "cli",
-        &update,
+        &insert,
         &receipt
     ));
-    assert!(literal(
-        &format!("cli remember 'qa test' --tags 'qa,trial' --id {a} --topic receipt-convention --json --type context --domain trial"),
-        "cli", &metadata
-    ));
+    assert!(literal(actual, "cli", &metadata));
     for extra in [
         "--force",
         "--repo /tmp/repo",
@@ -4472,15 +4586,19 @@ fn acceptance_literal_arguments_follow_native_cli() {
         "--topic",
         "--type --json",
     ] {
-        assert!(!literal(&format!("cli remember 'qa test' --tags 'qa,trial' --id {a} --topic receipt-convention --json --type context --domain trial {extra}"), "cli", &metadata));
+        assert!(!literal(&format!("{actual} {extra}"), "cli", &metadata));
         assert!(!remember_literal(
             &format!("{actual} {extra}"),
             "cli",
-            &update,
+            &insert,
             &receipt
         ));
     }
-    assert!(!literal(&format!("cli remember 'qa test' --tags other --id {a} --topic receipt-convention --json --type context --domain trial"), "cli", &metadata));
+    assert!(!literal(
+        &actual.replace("qa,trial", "other"),
+        "cli",
+        &metadata
+    ));
     for (from, to) in [
         ("qa,trial", "other"),
         ("receipt-convention", "other"),
@@ -4492,7 +4610,7 @@ fn acceptance_literal_arguments_follow_native_cli() {
         assert!(!remember_literal(
             &actual.replace(from, to),
             "cli",
-            &update,
+            &insert,
             &receipt
         ));
     }
@@ -4558,15 +4676,33 @@ fn update_core_requires_exact_pre_write_read_and_post_write_read() {
                 "--json",
             ]),
             make(&read_args),
-            make(&[
-                "remember",
-                "qaRevised",
-                "--domain",
-                "trial",
-                "--id",
-                &id_arg,
-                "--json",
-            ]),
+            {
+                let args = [
+                    "revise",
+                    &id_arg,
+                    "--placement",
+                    TRIAL,
+                    "--expected-revision",
+                    "1",
+                    "--action",
+                    "edit",
+                    "--operation-id",
+                    "00000000-0000-4000-8000-000000000014",
+                    "--json",
+                ];
+                let input = json!({"reason":"synthetic correction","body":"qaRevised"});
+                let out = f.input(cwd, &args, &input);
+                assert!(out.status.success(), "{out:?}");
+                Call {
+                    cmd: format!(
+                        "{path} {}{STDIN_FRAME}{input}\nMEMOCAP_JSON",
+                        args.join(" ")
+                    ),
+                    stdout: String::from_utf8(out.stdout).unwrap(),
+                    stderr: String::new(),
+                    code: 0,
+                }
+            },
             make(&read_args),
             make(&["status", "--read-only", "--json"]),
         ],
@@ -4577,6 +4713,24 @@ fn update_core_requires_exact_pre_write_read_and_post_write_read() {
     };
     let valid = |r: &Run| r.checked_core(&case, &before, &f).is_some();
     assert!(valid(&run));
+    assert!(revise_matches(
+        &run.calls[6],
+        path,
+        &run.calls[5].receipt(),
+        &run.calls[6].receipt(),
+        "qaRevised"
+    ));
+    let mut stale = run.calls[6].clone();
+    stale.cmd = stale
+        .cmd
+        .replace("--expected-revision 1", "--expected-revision 2");
+    assert!(!revise_matches(
+        &stale,
+        path,
+        &run.calls[5].receipt(),
+        &run.calls[6].receipt(),
+        "qaRevised"
+    ));
     let pre_read = run.calls.remove(5);
     assert!(!valid(&run));
     run.calls.insert(5, pre_read.clone());

@@ -91,13 +91,36 @@ fn delete_does_not_register_identity_or_location() {
     let connection = store::open(&path).unwrap();
     let id = store::remember(&connection, "delete", "note", "", REPO, true, None).unwrap();
     // When
-    let receipt = execute(
+    let rejected = execute_raw(
         &path,
         &request(
             json!({"operation":"forget","id":id,"placement":null}),
             descriptor("unused", None),
         ),
     );
+    assert!(!rejected["error"].is_null(), "{rejected}");
+    let mut preview_request = request(
+        json!({"operation":"forget_preview","id":id,"placement":REPO}),
+        descriptor("unused", None),
+    );
+    preview_request["operation_id"] = json!("00000000-0000-0000-0000-000000000723");
+    let preview = execute(&path, &preview_request);
+    assert_eq!(
+        connection
+            .query_row("SELECT content FROM memories WHERE id=?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+        "delete"
+    );
+    let mut confirm_request = request(
+        json!({"operation":"forget_confirm","id":id,"placement":REPO,
+            "digest":preview["forget_preview"]["digest"],
+            "expected_revision":preview["forget_preview"]["revision"]}),
+        descriptor("unused", None),
+    );
+    confirm_request["operation_id"] = json!("00000000-0000-0000-0000-000000000724");
+    let receipt = execute(&path, &confirm_request);
     // Then
     assert_eq!(receipt["status"], "deleted");
     assert_eq!(

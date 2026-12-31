@@ -88,7 +88,7 @@ jobs:
             fi
             grep -Eq '^http://127\.0\.0\.1:[0-9]+$' <<< "$origin"
             curl --noproxy '*' --fail --silent --show-error "$origin/" | cmp - "$repo_root/web/index.html"
-            for asset in app.js api.js memories.js search.js activity.js analytics.js components.js styles.css; do
+            for asset in app.js api.js memories.js search.js activity.js analytics.js components.js inbox.js styles.css; do
               curl --noproxy '*' --fail --silent --show-error "$origin/assets/$asset" | cmp - "$repo_root/web/assets/$asset"
             done
             local bootstrap status wrong_host

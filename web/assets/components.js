@@ -41,6 +41,13 @@ const errors = {
   busy: ['Local service busy', 'Wait for the current operation to finish, then try again.'],
   not_found: ['Memory not found', 'It may have been removed, or this reference has a different placement.'],
   stale: ['Preview no longer valid', 'Check the current counts and request a new preview before confirming.'],
+  stale_preview: ['Preview no longer valid', 'Your draft is still here. Check the current comparison and preview again.'],
+  target_changed: ['Target changed', 'Your draft is still here. Check the current comparison before previewing again.'],
+  target_required: ['Explicit target required', 'A matching fact exists. This proposal cannot save over it automatically.'],
+  already_reviewed: ['Proposal already reviewed', 'Another review has finished. Your draft was not saved.'],
+  revision_conflict: ['Revision changed or action no longer available', 'Review the current version and choose an action again. Your draft has not been saved.'],
+  outcome_unknown: ['Outcome not verified', 'Check the operation again. Do not send another confirmation.'],
+  candidate_rejected: ['Proposal not eligible to save', 'The proposed change did not pass capture admission.'],
 };
 
 export function problem(error, retry, label = 'Try again') {
@@ -59,6 +66,11 @@ export function facts(entries) {
 }
 
 export const section = (title, ...content) => node('section', { class: 'stack section' }, heading(title, 'h3'), content);
+export const comparison = (before, after) => node('div', { class: 'comparison stack' },
+  section('Before', p(before ?? 'No existing record', 'body-text')),
+  section('After', p(after, 'body-text')));
+
+export const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const badge = text => node('span', { class: 'badge' }, text);
 export const mono = text => node('span', { class: 'mono' }, text);
 export const time = value => value ? node('time', { datetime: value, class: 'mono small' },

@@ -12,20 +12,30 @@ pub(super) fn preview(
     receipt: &mut Receipt,
 ) -> Result<()> {
     let connection = snapshot(path)?.context("candidate not found")?;
-    let candidate = authorized(&connection, repository, id)?;
+    preview_in_snapshot(&connection, Some(repository), id, input, receipt)
+}
+
+pub(crate) fn preview_in_snapshot(
+    connection: &Connection,
+    repository: Option<&RepositoryId>,
+    id: &OperationId,
+    input: &Preview,
+    receipt: &mut Receipt,
+) -> Result<()> {
+    let candidate = authorized(connection, repository, id)?;
     ensure!(
         candidate.listing.status == State::Pending,
-        "candidate is already reviewed"
+        ReviewError::AlreadyReviewed
     );
-    let mut view = view(&connection, &candidate)?;
+    let mut view = view(connection, &candidate)?;
     let body = review_body(&candidate, input.decision, input.body.as_deref())?;
     if let Some(reason) = admission_failure(&candidate, &body, None) {
         return refuse(receipt, reason);
     }
-    let current = current_target(&connection, &candidate.proposal)?;
+    let current = current_target(connection, &candidate.proposal)?;
     if candidate.proposal.target.is_some() && input.decision != Decision::Reject {
         if let Some((target, version)) = &current {
-            if !editable(&connection, target.id, version)? {
+            if !editable(connection, target.id, version)? {
                 return conflict(
                     receipt,
                     view,
@@ -69,13 +79,45 @@ pub(super) fn review(
     input: &Review,
     receipt: &mut Receipt,
 ) -> Result<()> {
+    let connection = existing_writer(path)?;
+    let transaction = Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+    let Some(applied) = apply_review(&transaction, Some(repository), id, input, receipt)? else {
+        return Ok(());
+    };
+    transaction.commit()?;
+    committed(
+        path,
+        repository,
+        id,
+        input,
+        receipt,
+        applied.view,
+        applied.result,
+    );
+    if !applied.replayed {
+        record_activity(path, repository, input, receipt, applied.result);
+    }
+    Ok(())
+}
+
+pub(crate) struct AppliedReview {
+    pub view: View,
+    pub result: Option<(i64, i64)>,
+    pub replayed: bool,
+}
+
+pub(crate) fn apply_review(
+    transaction: &Transaction<'_>,
+    repository: Option<&RepositoryId>,
+    id: &OperationId,
+    input: &Review,
+    receipt: &mut Receipt,
+) -> Result<Option<AppliedReview>> {
     ensure!(
         receipt.operation_id == input.operation_id.as_str(),
         "operation ID does not match request"
     );
-    let connection = existing_writer(path)?;
-    let transaction = Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
-    let mut candidate = authorized(&transaction, repository, id)?;
+    let mut candidate = authorized(transaction, repository, id)?;
     let body = review_body(&candidate, input.decision, input.body.as_deref())?;
     let reason = input
         .reason
@@ -84,13 +126,14 @@ pub(super) fn review(
         .filter(|value| !value.is_empty());
     ensure!(
         reason.is_none_or(|value| value.len() <= 512 && !value.chars().any(char::is_control)),
-        "invalid review reason"
+        ReviewError::InvalidInput("invalid review reason")
     );
     if let Some(reason) = admission_failure(&candidate, &body, reason) {
-        return refuse(receipt, reason);
+        refuse(receipt, reason)?;
+        return Ok(None);
     }
     let key = input.operation_id.as_str();
-    revision::reject_legacy_operation_id(&transaction, key)?;
+    revision::reject_legacy_operation_id(transaction, key)?;
     let digest = fingerprint(&(
         "candidate_review",
         id.as_str(),
@@ -102,144 +145,149 @@ pub(super) fn review(
     ))?;
     let previous = transaction.query_row("SELECT request_fingerprint,result_memory_id,result_revision FROM mutation_results WHERE operation_id=?1", [key],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, Option<i64>>(2)?))).optional()?;
-    let output = if let Some((stored, memory, revision)) = previous {
+    if let Some((stored, memory, revision)) = previous {
         ensure!(
             stored == digest && candidate.listing.result_operation_id.as_deref() == Some(key),
-            "operation ID conflict: request fingerprint differs"
+            ReviewError::OperationConflict
         );
-        let result = memory.zip(revision);
-        let output = view(&transaction, &candidate)?;
-        transaction.commit()?;
-        committed(path, repository, id, input, receipt, output, result);
-        return Ok(());
+        return Ok(Some(AppliedReview {
+            view: view(transaction, &candidate)?,
+            result: memory.zip(revision),
+            replayed: true,
+        }));
+    }
+    ensure!(
+        candidate.listing.status == State::Pending,
+        ReviewError::AlreadyReviewed
+    );
+    if candidate.preview_version != input.preview_version
+        || !admission::valid_hash(&input.preview_token)
+    {
+        return conflict(
+            receipt,
+            view(transaction, &candidate)?,
+            "stale_preview",
+            "candidate preview is stale",
+        )
+        .map(|()| None);
+    }
+    let body_hash = revision::content_hash(&body);
+    let current = current_target(transaction, &candidate.proposal)?;
+    let actual = current.as_ref().map(|(target, _)| target);
+    let confirmed =
+        input.preview_token == confirm_token(&candidate, input.decision, &body_hash, actual)?;
+    let base = repository.is_some()
+        && input.decision != Decision::Edit
+        && input.preview_token == base_token(&candidate, input.decision)?;
+    let old_target_preview = input.preview_token
+        == confirm_token(
+            &candidate,
+            input.decision,
+            &body_hash,
+            candidate.proposal.target.as_ref(),
+        )?;
+    let expected = if confirmed {
+        actual
+    } else if base {
+        candidate.proposal.target.as_ref()
+    } else if old_target_preview {
+        return conflict(
+            receipt,
+            view(transaction, &candidate)?,
+            "target_changed",
+            "candidate target changed; request a fresh preview",
+        )
+        .map(|()| None);
     } else {
-        ensure!(
-            candidate.listing.status == State::Pending,
-            "candidate is already reviewed"
-        );
-        if candidate.preview_version != input.preview_version
-            || !admission::valid_hash(&input.preview_token)
-        {
-            return conflict(
-                receipt,
-                view(&transaction, &candidate)?,
-                "stale_preview",
-                "candidate preview is stale",
-            );
-        }
-        let body_hash = revision::content_hash(&body);
-        let current = current_target(&transaction, &candidate.proposal)?;
-        let actual = current.as_ref().map(|(target, _)| target);
-        let confirmed =
-            input.preview_token == confirm_token(&candidate, input.decision, &body_hash, actual)?;
-        let base = input.decision != Decision::Edit
-            && input.preview_token == base_token(&candidate, input.decision)?;
-        let old_target_preview = input.preview_token
-            == confirm_token(
-                &candidate,
-                input.decision,
-                &body_hash,
-                candidate.proposal.target.as_ref(),
-            )?;
-        let expected = if confirmed {
-            actual
-        } else if base {
-            candidate.proposal.target.as_ref()
-        } else if old_target_preview {
-            return conflict(
-                receipt,
-                view(&transaction, &candidate)?,
-                "target_changed",
-                "candidate target changed; request a fresh preview",
-            );
-        } else {
-            return conflict(
-                receipt,
-                view(&transaction, &candidate)?,
-                "stale_preview",
-                "candidate preview does not confirm this decision and body",
-            );
-        };
-        if actual != expected {
-            return conflict(
-                receipt,
-                view(&transaction, &candidate)?,
-                "target_changed",
-                "candidate target changed; request a fresh preview",
-            );
-        }
-        if input.decision != Decision::Reject {
-            if let Some((target, version)) = &current {
-                if !editable(&transaction, target.id, version)? {
-                    return conflict(
-                        receipt,
-                        view(&transaction, &candidate)?,
-                        "target_changed",
-                        "candidate target is no longer editable",
-                    );
-                }
-            }
-            let mut final_proposal = candidate.proposal.clone();
-            final_proposal.body.clone_from(&body);
-            match duplication(&transaction, &final_proposal)? {
-                Duplication::NoNewEvidence => {
-                    return refuse(receipt, RejectionReason::DuplicateWithoutNewEvidence)
-                }
-                Duplication::ExplicitTargetRequired => {
-                    return conflict(
-                        receipt,
-                        view(&transaction, &candidate)?,
-                        "target_required",
-                        "matching fact requires an explicit update target",
-                    )
-                }
-                Duplication::None => {}
-            }
-        }
-        let now = timestamp(Utc::now());
-        let (state, result) = match input.decision {
-            Decision::Reject => (State::Rejected, None),
-            decision => {
-                let version = save(&transaction, &candidate.proposal, current, &body, key, &now)?;
-                (
-                    if decision == Decision::Edit {
-                        State::Edited
-                    } else {
-                        State::Accepted
-                    },
-                    Some(version),
-                )
-            }
-        };
-        if let Some((memory, revision)) = result {
-            revision::record_result(
-                &transaction,
-                key,
-                &digest,
-                memory,
-                revision,
-                "candidate_save",
-                &now,
-            )?;
-        } else {
-            ensure!(transaction.execute("INSERT INTO mutation_results(operation_id,request_fingerprint,action,result_code,created_at) VALUES (?1,?2,'candidate_reject','committed',?3)", params![key, digest, now])? == 1, "reject result was not recorded");
-        }
-        candidate.conditions.reason = reason.map(str::to_owned);
-        candidate.conditions.reviewed_body = (input.decision == Decision::Edit).then_some(body);
-        candidate.conditions.preview = None;
-        ensure!(transaction.execute("UPDATE candidates SET status=?2, reviewed_at=?3, result_operation_id=?4, conditions=?5 WHERE id=?1 AND status='pending'",
-            params![id.as_str(), state.as_str(), now, key, serde_json::to_string(&candidate.conditions)?])? == 1, "candidate terminal state was not recorded");
-        candidate.listing.status = state;
-        candidate.listing.reviewed_at = Some(now);
-        candidate.listing.result_operation_id = Some(key.to_owned());
-        let output = view(&transaction, &candidate)?;
-        transaction.commit()?;
-        (output, result)
+        return conflict(
+            receipt,
+            view(transaction, &candidate)?,
+            "stale_preview",
+            "candidate preview does not confirm this decision and body",
+        )
+        .map(|()| None);
     };
-    let (view, result) = output;
-    committed(path, repository, id, input, receipt, view, result);
-    record_activity(path, repository, input, receipt, result);
-    Ok(())
+    if actual != expected {
+        return conflict(
+            receipt,
+            view(transaction, &candidate)?,
+            "target_changed",
+            "candidate target changed; request a fresh preview",
+        )
+        .map(|()| None);
+    }
+    if input.decision != Decision::Reject {
+        if let Some((target, version)) = &current {
+            if !editable(transaction, target.id, version)? {
+                return conflict(
+                    receipt,
+                    view(transaction, &candidate)?,
+                    "target_changed",
+                    "candidate target is no longer editable",
+                )
+                .map(|()| None);
+            }
+        }
+        let mut final_proposal = candidate.proposal.clone();
+        final_proposal.body.clone_from(&body);
+        match duplication(transaction, &final_proposal)? {
+            Duplication::NoNewEvidence => {
+                refuse(receipt, RejectionReason::DuplicateWithoutNewEvidence)?;
+                return Ok(None);
+            }
+            Duplication::ExplicitTargetRequired => {
+                return conflict(
+                    receipt,
+                    view(transaction, &candidate)?,
+                    "target_required",
+                    "matching fact requires an explicit update target",
+                )
+                .map(|()| None)
+            }
+            Duplication::None => {}
+        }
+    }
+    let now = timestamp(Utc::now());
+    let (state, result) = match input.decision {
+        Decision::Reject => (State::Rejected, None),
+        decision => {
+            let version = save(transaction, &candidate.proposal, current, &body, key, &now)?;
+            (
+                if decision == Decision::Edit {
+                    State::Edited
+                } else {
+                    State::Accepted
+                },
+                Some(version),
+            )
+        }
+    };
+    if let Some((memory, revision)) = result {
+        revision::record_result(
+            transaction,
+            key,
+            &digest,
+            memory,
+            revision,
+            "candidate_save",
+            &now,
+        )?;
+    } else {
+        ensure!(transaction.execute("INSERT INTO mutation_results(operation_id,request_fingerprint,action,result_code,created_at) VALUES (?1,?2,'candidate_reject','committed',?3)", params![key, digest, now])? == 1, "reject result was not recorded");
+    }
+    candidate.conditions.reason = reason.map(str::to_owned);
+    candidate.conditions.reviewed_body = (input.decision == Decision::Edit).then_some(body);
+    candidate.conditions.preview = None;
+    ensure!(transaction.execute("UPDATE candidates SET status=?2, reviewed_at=?3, result_operation_id=?4, conditions=?5 WHERE id=?1 AND status='pending'",
+            params![id.as_str(), state.as_str(), now, key, serde_json::to_string(&candidate.conditions)?])? == 1, "candidate terminal state was not recorded");
+    candidate.listing.status = state;
+    candidate.listing.reviewed_at = Some(now);
+    candidate.listing.result_operation_id = Some(key.to_owned());
+    Ok(Some(AppliedReview {
+        view: view(transaction, &candidate)?,
+        result,
+        replayed: false,
+    }))
 }
 
 fn save(
@@ -314,11 +362,16 @@ fn review_body(candidate: &Candidate, decision: Decision, input: Option<&str>) -
     match (decision, input) {
         (Decision::Edit, Some(body)) => {
             let body = admission::body(body);
-            ensure!(admission::valid_body(&body), "invalid edit body");
+            ensure!(
+                admission::valid_body(&body),
+                ReviewError::InvalidInput("invalid edit body")
+            );
             Ok(body)
         }
         (Decision::Accept | Decision::Reject, None) => Ok(candidate.proposal.body.clone()),
-        _ => bail!("only an edit requires a complete body"),
+        _ => bail!(ReviewError::InvalidInput(
+            "only an edit requires a complete body"
+        )),
     }
 }
 
@@ -351,7 +404,7 @@ fn committed(
 ) {
     let readback: Result<Option<revision::RevisionReceipt>> = (|| {
         let reader = snapshot(path)?.context("core is missing")?;
-        let saved = authorized(&reader, repository, id)?;
+        let saved = authorized(&reader, Some(repository), id)?;
         ensure!(
             saved.listing.status == view.candidate.status
                 && saved.listing.result_operation_id.as_deref()
